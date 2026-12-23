@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zing + Ming = Mingle</title>
+<meta name="description" content="Zing and Ming are two balancing robots that carry boxes. For loads up to 7 kg they lock together and drive as one robot, Mingle. Recorded in simulation.">
+<meta name="theme-color" content="#e4e8ea">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='11' cy='16' r='9' fill='%23d9480f'/><circle cx='21' cy='16' r='9' fill='%231660c4' style='mix-blend-mode:multiply'/></svg>">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.1.1/latin-400.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.1.1/latin-500.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/barlow@5.1.1/latin-600.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage" aria-label="3D view of the warehouse"></main>
+
+<div id="loading" role="status"><div><strong>Zing + Ming = Mingle</strong><span id="progress">Opening the warehouse…</span><i><b id="bar"></b></i></div></div>
+
+<div id="left">
+<header id="brand">
+  <h1>Zing <span class="plus">+</span> Ming <span class="plus">=</span> Mingle</h1>
+  <button id="sound" aria-pressed="false" aria-label="Beeper sound" title="Beeper sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="wave" d="M15 9a4.2 4.2 0 0 1 0 6M17.6 6.4a8 8 0 0 1 0 11.2"/><path class="cross" d="m15.5 9.5 5 5m0-5-5 5"/></svg></button>
+  <button id="info" aria-haspopup="dialog" aria-label="How it works" title="How it works">i</button>
+</header>
+
+<section id="now" aria-label="What the robots do now">
+  <button class="robot" data-who="zing"><b class="badge">Z</b><span class="doing"><strong>Zing</strong><span class="text"></span></span><span class="light"></span></button>
+  <button class="robot" data-who="ming"><b class="badge">M</b><span class="doing"><strong>Ming</strong><span class="text"></span></span><span class="light"></span></button>
+</section>
+
+</div>
+
+<div id="dock">
+  <section class="win" id="w-operator"><div class="bar"><h2>Operator's screen</h2><button aria-label="Minimise operator's screen" title="Minimise">–</button></div><div class="body"></div></section>
+  <section class="win" id="w-slam"><div class="bar"><h2>Visual SLAM</h2><button aria-label="Minimise visual SLAM" title="Minimise">–</button></div><div class="body"></div></section>
+  <section class="win" id="w-path"><div class="bar"><h2>Path planning</h2><button aria-label="Minimise path planning" title="Minimise">–</button></div><div class="body"></div></section>
+  <section class="win" id="w-ros"><div class="bar"><h2>ROS 2 control</h2><button aria-label="Minimise ROS 2 control" title="Minimise">–</button></div><div class="body"></div></section>
+</div>
+
+<div id="call" hidden>
+  <p id="calltext"></p>
+  <button id="callgo"><span id="callname"></span><i id="callfill"></i></button>
+</div>
+
+<section id="player" aria-label="Playback">
+  <div class="row top">
+    <div id="runs" class="seg" role="group" aria-label="Setting"></div>
+    <select id="list" aria-label="Which list of boxes"></select>
+    <span class="grow"></span>
+    <div id="views" class="seg" role="group" aria-label="Camera"><button data-view="follow" class="on">Follow</button><button data-view="hall">Hall</button></div>
+    <button id="pace" title="Speed">Auto</button>
+  </div>
+  <div class="row time">
+    <button id="play" aria-label="Play">▶</button>
+    <div id="track"><div class="lane" id="lane-zing"></div><div class="lane" id="lane-ming"></div><i id="head"></i><input id="time" type="range" min="0" max="1" step="0.1" value="0" aria-label="Time in the run"></div>
+    <span id="clock"></span>
+  </div>
+</section>
+<nav id="tabs" aria-label="Windows"></nav>
+
+<dialog id="about" aria-labelledby="abouttitle">
+  <button id="close" aria-label="Close">✕</button>
+  <h2 id="abouttitle">How Zing, Ming and Mingle work</h2>
+  <p class="lead">Zing and Ming are two robots that balance on two wheels. Each carries a box of up to 1.5 kg. For loads up to 7 kg they lock arm to arm and drive as one robot on four wheels, called Mingle.</p>
+
+  <h3>What you are watching</h3>
+  <p>The robots' own software, recorded while it drove both of them through a simulated warehouse. Every wheel, arm and box is where the physics simulation (MuJoCo) put it. The windows show what the software reported at that moment. Nobody steers the robots, and nobody tells them where the people are; they have to see them.</p>
+
+  <h3>The two settings</h3>
+  <dl>
+    <dt>Unload the door</dt><dd>Boxes arrive on a belt. The operator's list says which box goes to which workstation. The robots divide the boxes themselves: each sends the other its driving time to the belt, and the one with the shorter time takes the next box. With a box they drive through the north aisle and come back through the middle one, so they don't meet head-on.</dd>
+    <dt>Mingle</dt><dd>Each robot delivers one box. Then they meet, line up by the tags on their fronts, lock, and pull to test the lock. The operator lays a net with 5 kg on the arms. Mingle drives it to dispatch, the operator takes it off, and the robots separate.</dd>
+  </dl>
+
+  <h3>How a robot finds its way</h3>
+  <ol>
+    <li><b>Map.</b> Zing first drove through the hall alone and built the map from its camera and 3D lidar, with RTAB-Map. Ming uses the same map.</li>
+    <li><b>Where am I?</b> After switching on, a robot turns round and compares the lidar's distances with the map until only one place fits.</li>
+    <li><b>Keeping track.</b> A Kalman filter combines wheel turns, gyro and lidar. The camera recognises places it has seen before.</li>
+    <li><b>Path.</b> Nav2 plans the route. Ten times a second its controller (MPPI) calculates 700 possible short drives and steers by the best ones. That is how a robot gets round people and round the other robot.</li>
+    <li><b>Balance.</b> A hundred times a second the robot works out how hard each wheel must push to stay upright, with or without a box.</li>
+  </ol>
+
+  <h3>How they lock</h3>
+  <p>Zing's arm tips are tongues, Ming's are sockets. The robots send each other a short status message 50 times a second. Both must report a step as done before the next one starts. If a message is lost, they wait for the next.</p>
+
+  <h3>The robot</h3>
+  <table>
+    <tr><th>Weight</th><td>5.7 kg each, 1.5 kg payload, 7 kg as Mingle</td></tr>
+    <tr><th>Drive</th><td>two DDSM115 hub motors; each wheel steers ±100°, so Mingle can turn on the spot</td></tr>
+    <tr><th>Arms</th><td>one full turn around the hip: front, over the top, behind, down between the legs</td></tr>
+    <tr><th>Senses</th><td>3 depth cameras (Orbbec Gemini 335), 3D lidar (Livox Mid-360), IMU, distance sensor between the arms</td></tr>
+    <tr><th>Computer</th><td>Jetson Orin Nano; ESP32 for balance and radio</td></tr>
+    <tr><th>Software</th><td>ROS 2 Jazzy, RTAB-Map, Nav2, MuJoCo; own code for position filter, floor edges, grasping, docking</td></tr>
+  </table>
+
+  <h3>Using this page</h3>
+  <p>Choose a setting and give the command. Drag to look around, pinch or scroll to zoom. <kbd>Follow</kbd> makes the camera follow the robots again; click a robot's name to stay with that one. Click the timeline to jump. <kbd>Auto</kbd> plays driving 4 times and handling 2 times as fast.</p>
+  <p>The dot beside a robot has the colour of the lights on its legs. Green: safe to approach. Red: keep clear. With the sound on, one short beep means the box is off the belt, one long beep means the robots are locked.</p>
+  <p>The buttons Operator, SLAM, Path and ROS 2 open what the software shows. On a computer you can drag these windows; the – puts a window back. Space starts and pauses, the arrow keys jump 5 seconds.</p>
+</dialog>
+
+<script>
+  for (const type of ['error', 'unhandledrejection']) addEventListener(type, () => {
+    const p = document.getElementById('loading'); if (!p.hidden) document.getElementById('progress').textContent = 'The demo could not load. Check your connection and reload the page.';
+  }, true);
+</script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+<script type="module" src="main.mjs"></script>
+</body>
+</html>

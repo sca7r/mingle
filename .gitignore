@@ -2,3 +2,9 @@ __pycache__/
 *.pyc
 *.FCBak
 .venv/
+demo/data/
+MUJOCO_LOG.TXT
+out/status.jsonl
+.ruff_cache/
+out/demo.mp4
+CLAUDE.md
