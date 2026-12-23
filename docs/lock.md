@@ -12,5 +12,3 @@ Zing's arm tips carry the tongue, and Ming's arm tips carry the socket. The bodi
 ## Weight pass (Dec 2026)
 - Leg tubes are now 25x25x1.5 6063 (was 2 mm wall), and the drum side walls are 2 mm (end walls stay 3 mm for the servo mounts).
 - Leg clamps: BESO (`../zing/beso/run_clamp.py`) with the leg modelled bolted inside the socket, loads at 2x. It cuts 4 windows, and peak stress is about 5 MPa against about 50 MPa yield, so the clamps print with 5 walls + 40% gyroid instead of solid.
-
-The current design, with steering, cameras, lidar and battery, is described in `../zing/docs/cad-done.md`.

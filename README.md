@@ -129,4 +129,4 @@ cd web && npm test
 | `sim/` | Locking and driving together in the simulator, and the warehouse |
 | `demo/` | Records the runs for the demo page |
 | `web/` | The demo page |
-| `docs/` | [How the lock is built](docs/lock.md), [how the demo is made](docs/demo.md), [study behind the page](docs/hmi-study.md) |
+| `docs/` | [How the lock is built](docs/lock.md), [how the demo is made](docs/demo.md) |
