@@ -1,8 +1,8 @@
 """Turns the simulation model and the recorded runs into the files the web page loads (web/assets).
 
     python3 demo/export.py scene                 hall, robots and meshes, from the same model the simulation uses
-    python3 demo/export.py run unload_1 "Title"  one run recorded by run.sh (demo/data/unload_1)
-    python3 demo/export.py missing unload_1      what the recording lacks to be shown; run.sh asks this
+    python3 demo/export.py run shift             a shift recorded by run.sh (demo/data/shift)
+    python3 demo/export.py missing shift         what the recording lacks to be shown; run.sh asks this
 
 Robots are stored as a tree of bodies with their joints; the page works out every pose from the recorded joint angles (web/robot.mjs) and
 web/test.mjs compares the result with MuJoCo's, stored in check.json.
@@ -57,9 +57,7 @@ def smooth(v, f):
 
 
 def scene():
-    os.environ.setdefault("MINGLE", "1")
     os.environ.setdefault("PEOPLE", "0")
-    os.environ.setdefault("LIST", "1A,2B,3C,4D,5E,6F")
     import mujoco, numpy as np
     import world, warehouse as W
 
@@ -174,12 +172,14 @@ def scene():
             size=[W.X0, W.X1, W.Y0, W.Y1],
             stations={k: v for k, v in W.STATIONS.items()},
             belt=W.BELT,
+            out=W.OUT,
+            shelves=W.SHELVES,
             meshes=meshes,
             hall=geoms(0),
             bodies=bodies,
             robots=robots,
             ropes=ropes,
-            ramp=[4.4, 0.1, 1.5, W.SLOPE, W.RUN, W.TOP],
+            ramp=[*W.DEMO_RAMP, W.SLOPE, W.RUN, W.TOP],
         ),
         open(f"{OUT}/scene.json", "w"),
         separators=(",", ":"),
@@ -218,28 +218,56 @@ def flip(q):
     return q * s[:, None]
 
 
+def read(name, who="world"):
+    """A recording: the hall's, or what one robot's software said. If it goes on after another one (AFTER), both come back as one, on one clock."""
+    load = lambda k: pickle.load(open(f"{DATA}/{name}/{k}.pkl", "rb"))
+    R = load("world")
+    B = R if who == "world" else load(who)
+    if not R.get("after"):
+        return B
+    first, A = read(R["after"]), read(R["after"], who)
+    n = sum("to" in q for q in first["rounds"])
+    end, start = first["rounds"][n - 1]["to"], R["rounds"][n]["from"]
+    late = lambda t: t - start + end
+    if who != "world":
+        times = dict(cam=(0, 1), words=(0, 2))  # which entries of a line are times
+        move = lambda k, v: tuple(late(x) if i in times.get(k, (0,)) else x for i, x in enumerate(v))
+        return {k: [v for v in A[k] if v[0] < end] + [move(k, v) for v in B[k] if v[0] >= start] for k in B}
+    join = lambda k: (
+        [q for q in A[k] if q["t"] < end - 0.01] + [{**q, "t": late(q["t"])} for q in B[k] if q["t"] >= start - 0.01]
+    )
+    return dict(
+        B,
+        frames=join("frames"),
+        log=join("log"),
+        rounds=A["rounds"][:n] + [{**q, **{k: late(q[k]) for k in ("from", "to") if k in q}} for q in B["rounds"][n:]],
+        off={**A["off"], **B["off"]},
+        hits=[a + b for a, b in zip(A["hits"], B["hits"])],
+    )
+
+
 def missing(R):
-    """What a recording lacks to be shown: boxes that were not delivered, robots that did not finish."""
+    """What a recording lacks to be shown: boxes that were not delivered, rounds that did not end."""
     done = {q.get("box") for q in R["log"] if q.get("state") == "delivered"}
-    end = {q["who"] for q in R["log"] if q.get("state") == "finished"}
+    ended = sum("to" in q for q in R["rounds"])
     return [f"box {b[0]}" for b in R["boxes"] if b[0] not in done] + [
-        f"{who} did not finish" for who in ("Zing", "Ming") if who not in end
+        f"round {k + 1}" for k in range(ended, len(R["spec"].split(";")))
     ]
 
 
-def run(name, title):
+def run(name):
     import bisect, cv2, mujoco, numpy as np
 
-    R = pickle.load(open(f"{DATA}/{name}/world.pkl", "rb"))
+    R = read(name)
     assert not missing(R), f"{name}: {missing(R)}"
-    os.environ.update(LIST=",".join(R["boxes"]), MINGLE=str(int(R["story"])), PEOPLE=str(R["people"]))
+    os.environ.update(ROUNDS=R["spec"], PEOPLE=str(R["people"]))
     import world
 
     m, _ = world.build()
     F = R["frames"]
     every = max(1, round(25 / HZ))
-    start = next((i for i, f in enumerate(F) if f["t"] >= 1), 0)
-    F = F[start::every]
+    first, end = R["rounds"][0]["from"], R["rounds"][-1]["to"]
+    F = [f for f in F if first <= f["t"] <= end + 0.2][::every]
     T = np.array([f["t"] for f in F])
     Q = np.array([f["q"] for f in F], float)
     C = {}
@@ -263,6 +291,7 @@ def run(name, title):
         P.append(np.c_[q[:, :2], np.unwrap(2 * np.arctan2(q[:, 6], q[:, 3]))])
     if P:
         C["people"] = (np.hstack(P), 0.002)
+        C["crew"] = (np.array([f["crew"] for f in F]), 0.02)
     op = np.array([[*f["op"][:2], f["op"][2], f["op"][3], f["op"][4], f["op"][5]] for f in F], float)
     op[:, 2] = np.unwrap(op[:, 2])
     C["operator"] = (op, 0.002)
@@ -271,7 +300,7 @@ def run(name, title):
         [round(float(T[i] - T[0]), 2), *F[i][key]] for i in range(len(F)) if i == 0 or F[i][key] != F[i - 1][key]
     ]
     J = dict(
-        title=title,
+        rounds=[{**q, "from": round(q["from"] - T[0], 2), "to": round(q["to"] - T[0], 2)} for q in R["rounds"]],
         seconds=round(float(T[-1] - T[0]), 1),
         boxes=R["boxes"],
         story=R["story"],
@@ -320,15 +349,11 @@ def run(name, title):
     print(
         f"{name}: {J['seconds']:.0f} s, motion {size('.gz'):.2f} MB, words {size('run.json'):.2f} MB, pictures {size('.webp'):.2f} MB"
     )
-    index = os.path.join(OUT, "runs.json")
-    runs = json.load(open(index)) if os.path.exists(index) else {}
-    runs[name] = dict(title=title, seconds=J["seconds"], boxes=R["boxes"], story=R["story"])
-    json.dump(runs, open(index, "w"), indent=1)
 
 
 def ros(name, who, T, C, true, cv2, np, bisect):
     """What the robot's own software said, on the run's time."""
-    D = pickle.load(open(f"{DATA}/{name}/{who}.pkl", "rb"))
+    D = read(name, who)
     t0, end = T[0], T[-1]
     out = {}
     pose = np.array([[t, *p] for t, *p in D["pose"]])
@@ -397,8 +422,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "scene":
         scene()
     elif sys.argv[1] == "missing":
-        gap = missing(pickle.load(open(f"{DATA}/{sys.argv[2]}/world.pkl", "rb")))
+        gap = missing(read(sys.argv[2]))
         print(", ".join(gap))
         sys.exit(bool(gap))
     else:
-        run(sys.argv[2], sys.argv[3])
+        run(sys.argv[2])

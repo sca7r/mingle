@@ -44,8 +44,8 @@ export class Robot {
     scene.add(this.root, this.ring, this.blob); this.at = V(); this.yaw = 0;
   }
   pose(run, led, floor) {
-    const j = run.get(`${this.who}.joints`), v = Object.fromEntries(this.joints.map((n, k) => [n, j[k]])), q = quat(run.quat(`${this.who}.quat`));
-    this.root.position.set(...run.get(`${this.who}.pos`)); this.root.quaternion.copy(q);
+    const j = run.get(`${this.who}.joints`), v = Object.fromEntries(this.joints.map((n, k) => [n, j[k]])), root = run.root(this.who), q = quat(root.quat);
+    this.root.position.set(...root.pos); this.root.quaternion.copy(q);
     this.bodies.forEach((b, i) => { if (b.parent < 0) return; const l = local(b, v[b.joint]); this.parts[i].position.set(...l.pos); this.parts[i].quaternion.copy(quat(l.quat)); });
     const ahead = V(1, 0, 0).applyQuaternion(q), up = V(0, 0, 1).applyQuaternion(q); this.yaw = Math.atan2(ahead.y, ahead.x); this.at.copy(this.root.position);
     const axle = this.root.position.clone().addScaledVector(up, -.37), z = floor(axle.x, axle.y);
@@ -83,7 +83,8 @@ export class Person {
     const brim = new THREE.CylinderGeometry(.128, .132, .012, 28).rotateX(Math.PI / 2); brim.scale(1.14, .95, 1); part(brim, hat, this.head, .016, 0, .038);
     this.legs = [1, -1].map(g => { const a = node(this.hip, 0, g * .088, 0); part(limb(.082, .058, .41), cloth, a); const b = node(a, 0, 0, -.42); part(limb(.058, .044, .38), cloth, b); const f = part(new THREE.CapsuleGeometry(.042, .14, 6, 12).rotateZ(Math.PI / 2), shoe, b, .055, 0, -.435); f.scale.z = .85; return [a, b]; });
     this.arms = [1, -1].map(g => { const a = node(this.back, 0, g * .178, .455); part(limb(.055, .042, .26), shirt, a); const b = node(a, 0, 0, -.27); part(limb(.04, .032, .21), skin, b); part(new THREE.SphereGeometry(.043, 12, 10), glove, b, .008, 0, -.25); return [a, b]; });
-    if (k === 3) { this.tablet = part(new THREE.BoxGeometry(.012, .25, .175), M.glass, this.back, .33, 0, .22); this.tablet.rotation.y = -.9; }
+    this.tablet = part(new THREE.BoxGeometry(.012, .25, .175), M.glass, this.back, .33, 0, .22); this.tablet.rotation.y = -.9;
+    const card = M.parcel.clone(); this.stuff.push(card); this.box = part(new THREE.BoxGeometry(.24, .30, .20), card, this.root);
     this.blob = new THREE.Mesh(new THREE.PlaneGeometry(.95, .8), new THREE.MeshBasicMaterial({ map: shade(), transparent: true, opacity: .4, depthWrite: false, color: '#0a0f14' })); this.blob.position.z = .003; this.blob.renderOrder = 2; this.root.add(this.blob); this.way = 0;
   }
   /** Somebody between the camera and the robot turns see-through. */
@@ -91,14 +92,15 @@ export class Person {
     const to = away ? .16 : 1; this.seen = Math.abs(to - this.seen) < .02 ? to : this.seen + (to - this.seen) * (1 - Math.exp(-dt * 9));
     for (const m of this.stuff) { if (m.transparent !== this.seen < 1) { m.transparent = this.seen < 1; m.needsUpdate = true; } m.opacity = this.seen; }
   }
-  /** walked: metres so far; busy: 0 standing .. 1 walking; lean: how far the back bends; hands: two points in the hall to hold, or null. */
-  pose(x, y, yaw, walked, busy, { lean = 0, hands = null, tablet = false } = {}) {
-    this.root.position.set(x, y, 0); this.root.rotation.z = yaw;
+  /** walked: metres so far; busy: 0 standing .. 1 walking; lean: how far the back bends; hands: two points in the hall to hold, or null; box: carries a carton; reach: 0 .. 1, arms out to the shelf. */
+  pose(x, y, yaw, walked, busy, { lean = 0, hands = null, tablet = false, box = false, reach = 0, z = 0 } = {}) {
+    this.root.position.set(x, y, z); this.root.rotation.z = yaw;
     const a = walked * 2 * Math.PI / 1.36, s = Math.sin(a) * busy, swing = .50;
     this.hip.position.z = .90 - .02 * busy + .018 * busy * Math.cos(2 * a) - .16 * lean; this.hip.position.x = -.2 * lean; this.back.rotation.y = .04 * busy + 1.15 * lean; this.head.rotation.y = -.6 * lean + (tablet ? .35 : 0);
     this.legs.forEach(([u, l], k) => { const g = k ? -1 : 1, up = -g * s * swing, bend = busy * (.12 + .85 * Math.max(0, Math.sin(a * 1 + (k ? Math.PI : 0) + 1.1)) ** 2) + 1.05 * lean; u.rotation.y = up - .55 * lean; l.rotation.y = bend; });
     this.arms.forEach(([u, l], k) => { const g = k ? -1 : 1; u.rotation.set(-g * .07, g * s * .42 + .03, 0); l.rotation.set(0, -.22 - .25 * busy, 0); if (tablet) { u.rotation.y = -.55; l.rotation.y = -1.15; l.rotation.z = -g * .25; } });
-    if (this.tablet) this.tablet.visible = tablet;
+    this.tablet.visible = tablet; this.box.visible = box; this.box.position.set(.34 + .1 * reach, 0, 1.12 + .12 * reach);
+    if (box || reach > .05) { this.root.updateMatrixWorld(true); hands = [1, -1].map(g => this.root.localToWorld(this.box.position.clone().add(V(0, g * .165, 0)))); }
     if (hands) { this.root.updateMatrixWorld(true); this.arms.forEach(([u, l], k) => this.reach(u, l, hands[k])); }
   }
   /** Two-bone reach: shoulder and elbow angles that bring the hand to a point. */

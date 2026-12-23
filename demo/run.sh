@@ -1,6 +1,7 @@
 #!/bin/bash
 # One recorded run of the browser demo: the hall, both robots' own SLAM and navigation, and what each of them said.
-#   LIST=1A,2D,3B,4E,5C,6F PEOPLE=3 demo/run.sh unload_1          MINGLE=1 LIST=1A,2D demo/run.sh mingle
+#   demo/run.sh shift          the whole shift          ROUNDS="1A,2D;7S5,8S1;M" demo/run.sh trial          only these rounds
+#   AFTER=shift_1 demo/run.sh shift          goes on after the last finished round of the recording shift_1; export.py joins the two
 # Needs the map: demo/data/map/demo.db (zing/nav/check.sh map with WORLD=warehouse HALL=demo). Result: demo/data/<name>/
 cd "$(dirname "$0")/.." || exit 1
 source /opt/ros/jazzy/setup.bash
@@ -14,7 +15,7 @@ start() { local log=$1; shift; setsid "$@" > "$log" 2>&1 & groups+=($!); }
 stop() { kill -INT -- "-$1" 2>/dev/null; }
 finish() {
   for g in "${groups[@]:1}"; do stop "$g"; done; sleep 6; stop "${groups[0]}"
-  for _ in $(seq 60); do kill -0 "${groups[0]}" 2>/dev/null || break; sleep 1; done      # the hall writes its recording
+  for _ in $(seq 180); do kill -0 "${groups[0]}" "${groups[2]}" "${groups[5]}" 2>/dev/null || break; sleep 1; done      # the hall and both recorders write their files
   for g in "${groups[@]}"; do kill -KILL -- "-$g" 2>/dev/null; done
 }
 trap finish EXIT

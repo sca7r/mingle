@@ -46,8 +46,8 @@
 
 <section id="player" aria-label="Playback">
   <div class="row top">
-    <div id="runs" class="seg" role="group" aria-label="Setting"></div>
-    <select id="list" aria-label="Which list of boxes"></select>
+    <p id="task" role="status"><strong id="taskname"></strong><span id="tasknote"></span></p>
+    <button id="mingle" aria-pressed="false">Mingle</button>
     <span class="grow"></span>
     <div id="views" class="seg" role="group" aria-label="Camera"><button data-view="follow" class="on">Follow</button><button data-view="hall">Hall</button></div>
     <button id="pace" title="Speed">Auto</button>
@@ -68,10 +68,11 @@
   <h3>What you are watching</h3>
   <p>The robots' own software, recorded while it drove both of them through a simulated warehouse. Every wheel, arm and box is where the physics simulation (MuJoCo) put it. The windows show what the software reported at that moment. Nobody steers the robots, and nobody tells them where the people are; they have to see them.</p>
 
-  <h3>The two settings</h3>
+  <h3>What they do</h3>
   <dl>
     <dt>Unload the door</dt><dd>Boxes arrive on a belt. The operator's list says which box goes to which workstation. The robots divide the boxes themselves: each sends the other its driving time to the belt, and the one with the shorter time takes the next box. With a box they drive through the north aisle and come back through the middle one, so they don't meet head-on.</dd>
-    <dt>Mingle</dt><dd>Each robot delivers one box. Then they meet, line up by the tags on their fronts, lock, and pull to test the lock. The operator lays a net with 5 kg on the arms. Mingle drives it to dispatch, the operator takes it off, and the robots separate.</dd>
+    <dt>Orders for dispatch</dt><dd>The list of ordered boxes comes over the network. Each box stands on one of six shelves around the hall. A robot fetches it and puts it on the conveyor to dispatch. Workers refill the shelves.</dd>
+    <dt>Mingle</dt><dd>When you press Mingle, the robots finish the boxes they are working on, then the two meet, line up by the tags on their fronts, lock, and pull to test the lock. The operator lays a net with 5 kg on the arms. Mingle drives it over the ramp to dispatch, the operator takes it off, and the robots separate and go back to their boxes.</dd>
   </dl>
 
   <h3>How a robot finds its way</h3>
@@ -97,7 +98,7 @@
   </table>
 
   <h3>Using this page</h3>
-  <p>Choose a setting and give the command. Drag to look around, pinch or scroll to zoom. <kbd>Follow</kbd> makes the camera follow the robots again; click a robot's name to stay with that one. Click the timeline to jump. <kbd>Auto</kbd> plays driving 4 times and handling 2 times as fast.</p>
+  <p>The robots work without end; press <kbd>Mingle</kbd> whenever you want to see them join. Drag to look around, pinch or scroll to zoom. <kbd>Follow</kbd> makes the camera follow the robots again; click a robot's name to stay with that one. The timeline shows the current job; click it to jump. <kbd>Auto</kbd> plays driving 4 times and handling 2 times as fast.</p>
   <p>The dot beside a robot has the colour of the lights on its legs. Green: safe to approach. Red: keep clear. With the sound on, one short beep means the box is off the belt, one long beep means the robots are locked.</p>
   <p>The buttons Operator, SLAM, Path and ROS 2 open what the software shows. On a computer you can drag these windows; the – puts a window back. Space starts and pauses, the arrow keys jump 5 seconds.</p>
 </dialog>

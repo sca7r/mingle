@@ -4,7 +4,7 @@ Mingle is what you get when [Zing](https://github.com/sca7r/Zing) and [Ming](htt
 
 **[Open the demo](https://sca7r.github.io/mingle/)** (runs in the browser, on a phone too)
 
-<img src="out/demo.jpg" alt="Zing and Ming locked together, carrying a box through the warehouse" width="720">
+<img src="out/demo.jpg" alt="Zing and Ming locked together, carrying a box over a ramp in the warehouse" width="720">
 
 So a warehouse needs only small robots. They unload light boxes separately, and pair up when something heavy comes.
 
@@ -12,8 +12,12 @@ The robots are designed and simulated. They have not been built yet.
 
 ## What the demo shows
 
-- **Unload the door:** boxes arrive on a belt. The robots share them out, and each box goes to its own workstation. You can choose between two deliveries.
-- **Mingle:** a 5 kg load has to go to dispatch. The robots meet, lock, and drive it there together.
+The robots work without end and switch between two jobs:
+
+- **Unload the door:** boxes arrive on a belt. The robots share them out, and each box goes to its own workstation.
+- **Orders for dispatch:** a list comes over the network. The robots fetch those boxes from shelves around the hall and put them on the conveyor to dispatch.
+
+Press **Mingle** at any time. The robots finish their boxes, meet, lock, and take a 5 kg load over the ramp to dispatch together. Then they part and go on with their work.
 
 Workers walk through the hall. The robots are not told where the workers are and have to see them.
 
@@ -111,11 +115,11 @@ python3 -m http.server 8080 --directory web   # then open http://localhost:8080
 
 ### Record a new run
 
-This needs ROS 2 Jazzy with Nav2 and RTAB-Map. `1A` means box 1 goes to workstation A.
+This needs ROS 2 Jazzy with Nav2 and RTAB-Map.
 
 ```bash
-LIST=1A,2D,3B,4E,5C,6F PEOPLE=4 demo/run.sh my_run
-python3 demo/export.py run my_run "Unload the door"
+demo/run.sh shift                     # about 3 hours
+python3 demo/export.py run shift      # writes web/assets/shift
 cd web && npm test
 ```
 

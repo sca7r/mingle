@@ -62,7 +62,8 @@ button { cursor: pointer; border: 0; background: none; touch-action: manipulatio
 /* ---- playback ---- */
 #player { position: fixed; z-index: var(--z-player); left: 0; right: 0; margin: auto; bottom: 16px; width: min(680px, calc(100vw - 32px)); background: var(--panel); border-radius: var(--r); box-shadow: var(--shadow); padding: 10px 12px; display: grid; gap: 9px; }
 .row { display: flex; align-items: center; gap: 10px; } .grow { flex: 1; }
-#list { height: 36px; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 0 8px; }
+#task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; line-height: 1.2; } #task strong { font-weight: 600; } #task span { color: var(--soft); font-size: 14px; }
+#mingle { height: 40px; padding: 0 16px; border-radius: 9px; background: var(--mingle); color: #fff; font-weight: 600; white-space: nowrap; } #mingle:hover { filter: brightness(1.12); } #mingle[aria-pressed="true"] { background: #fff; color: var(--mingle); box-shadow: inset 0 0 0 2px var(--mingle); } #mingle:disabled { background: var(--sunk); color: var(--mingle); filter: none; cursor: default; }
 #play { width: 44px; height: 44px; border-radius: 9px; background: var(--ink); color: #fff; font-size: 14px; flex: none; } #play:hover { background: #333b42; }
 #track { position: relative; flex: 1; height: 44px; display: grid; grid-template-rows: 1fr 1fr; gap: 3px; padding: 6px 0; min-width: 0; } .lane { position: relative; background: var(--sunk); border-radius: 4px; overflow: hidden; } #lane-zing { --c: var(--zing); } #lane-ming { --c: var(--ming); }
 .lane i { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--panel); } .lane .drive { background: color-mix(in srgb, var(--c) 28%, var(--sunk)); } .lane .carry { background: color-mix(in srgb, var(--c) 62%, white); } .lane .hand { background: var(--c); } .lane .wait { background: repeating-linear-gradient(135deg, #b9c2c8 0 2px, transparent 2px 6px); } .lane .joined { background: var(--mingle); }
@@ -72,7 +73,7 @@ button { cursor: pointer; border: 0; background: none; touch-action: manipulatio
 #tabs { position: fixed; z-index: var(--z-win); top: 16px; right: 16px; display: flex; gap: 2px; padding: 5px; background: var(--panel); border-radius: var(--r); box-shadow: var(--shadow); } #tabs button { height: 42px; padding: 0 14px; border-radius: 7px; font-weight: 500; color: var(--soft); } #tabs button:hover { background: var(--sunk); } #tabs button[aria-pressed="true"] { background: var(--ink); color: #fff; }
 
 /* ---- the operator's call ---- */
-#call { position: fixed; z-index: var(--z-call); left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(400px, calc(100vw - 32px)); background: var(--panel); border-radius: 14px; padding: 20px; box-shadow: 0 2px 4px rgb(20 30 40 / .14), 0 24px 60px rgb(20 30 40 / .28); display: grid; gap: 14px; text-align: center; }
+#call { position: fixed; z-index: var(--z-call); left: 50%; bottom: 148px; transform: translateX(-50%); width: min(400px, calc(100vw - 32px)); background: var(--panel); border-radius: 14px; padding: 20px; box-shadow: 0 2px 4px rgb(20 30 40 / .14), 0 24px 60px rgb(20 30 40 / .28); display: grid; gap: 14px; text-align: center; }
 #calltext { font-size: 17px; text-wrap: balance; } #callgo { position: relative; overflow: hidden; height: 56px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 19px; font-weight: 600; } #callgo span { position: relative; z-index: 1; } #callfill { position: absolute; inset: 0; background: var(--mingle); transform-origin: left; transform: scaleX(0); } #call.unload #callfill { background: var(--zing); }
 
 /* ---- background information ---- */
@@ -95,11 +96,11 @@ dialog h2 { font-size: 27px; line-height: 1.15; font-weight: 600; letter-spacing
   .doing .text { font-size: 14.5px; line-height: 1.2; } #w-path .facts { grid-template-columns: auto 1fr auto auto; } #w-path .facts dd { text-align: left; } #w-path canvas { max-height: 24dvh; object-fit: contain; }
   #views { left: auto; right: 12px; background: none; top: calc(max(8px, env(safe-area-inset-top)) + 1px); padding: 2px; box-shadow: none; } #views button { padding: 0 9px; height: 36px; font-size: 13.5px; }
   #player { left: 0; right: 0; width: auto; border-radius: 14px 14px 0 0; bottom: calc(var(--bar) + env(safe-area-inset-bottom) + var(--sheet)); padding: 9px 12px 8px; gap: 6px; box-shadow: 0 -2px 12px rgb(20 30 40 / .10); transition: bottom .28s var(--ease); }
-  .seg button { height: 38px; padding: 0 11px; } #runs button { font-size: 14px; } #list { font-size: 14px; height: 40px; }
+  .seg button { height: 38px; padding: 0 11px; } #mingle { height: 44px; }
   #tabs { display: grid; gap: 0; border-radius: 0; box-shadow: none; grid-template-columns: repeat(4, 1fr); z-index: var(--z-player); inset: auto 0 0; height: calc(var(--bar) + env(safe-area-inset-bottom)); padding: 0 0 env(safe-area-inset-bottom); border-top: 1px solid var(--line); } #tabs button { height: auto; padding: 0; border-radius: 0; font-size: 14px; } #tabs button[aria-pressed="true"] { color: var(--ink); background: #fff; box-shadow: inset 0 3px 0 var(--ink); }
   #dock { inset: auto 0 calc(var(--bar) + env(safe-area-inset-bottom)) 0; width: auto; max-height: none; height: var(--sheet); overflow: auto; background: var(--panel); pointer-events: auto; display: block; transition: height .28s var(--ease); }
   .win { width: auto; box-shadow: none; border-radius: 0; } .bar { display: none; } .body { padding: 12px 14px; }
-  #call { left: 50%; top: 46%; } dialog { padding: 22px 18px 28px; } dialog h2 { font-size: 23px; } .lead { font-size: 17px; }
+  #call { bottom: calc(var(--bar) + env(safe-area-inset-bottom) + 122px); } dialog { padding: 22px 18px 28px; } dialog h2 { font-size: 23px; } .lead { font-size: 17px; }
 }
 @media (max-width: 400px) { #brand { gap: 7px; } #brand h1 { font-size: 16px; } }
 /* phone held sideways: sheet at the right */

@@ -2,14 +2,19 @@
 
 Hosted on GitHub Pages, like Flux: the page replays **recorded runs of the real software** (ROS 2, RTAB-Map, Nav2, MuJoCo physics). The page works out every pose from the recorded joint angles (`web/run.mjs`; `npm test` there compares it with MuJoCo's); the windows show what the software said at that moment. The page says so. A browser cannot run ROS, so live control is not possible on GitHub Pages.
 
-## Two settings
-| | 1. Unload the door | 2. Mingle with the operator |
-|---|---|---|
-| The operator says | "Empty the delivery at the door" | "MINGLE!" |
-| What happens | 6 boxes arrive on a belt at the door. A list comes over the network: box number → workstation. The robots share the boxes out (`demo/brain.py`: whoever can be there first), carry them and report each one | Two deliveries, then the robots lock, the operator puts the net with 5 kg on, Mingle drives to dispatch and they part |
-| To choose on the page | 2 or 3 different lists, each its own recording | |
+## The shift
+One long recording, cut into rounds. In a round each robot does one box and drives back to its base. The page plays the rounds in a circle without end; when the visitor presses Mingle, the Mingle round comes after the current one, and the work then goes on where it stopped.
 
-In both: 3 people walk to random places. The six workstations stand clear of the driving lanes, and the lanes are one-way. The robots are not told about them; they must see them.
+| | Unload the door | Orders for dispatch | Mingle |
+|---|---|---|---|
+| Rounds in the recording | 2 to 4 | 5 to 7 | 1 |
+| Who asks | the operator | a list over the network: which box from which shelf | the operator: "MINGLE: 5 kg for dispatch" |
+| What the robots do | Take boxes 1 to 6 from the belt to workstations A to F. They share the boxes out themselves (`demo/brain.py`: whoever can be there first) | Fetch boxes 7 to 12 from shelves S1 to S6 and put them on the conveyor to dispatch | Meet, lock, take the net with 5 kg from the operator, drive over the ramp to dispatch, and part |
+| What the workers do | Fill the shelves with the boxes of the next orders | Take the delivered boxes from the workstations | Their own work |
+
+A round ends when robots, workers and operator are back in their places with empty hands, so any round can follow any other. A robot does not stop at exactly the same spot every time; the page starts it where it stood and leads it back to its recorded way over the first 1.6 m (`Run.join` in `web/run.mjs`).
+
+4 workers (`Crew` in `demo/world.py`) also take cartons from racks and pallets, carry them to other places and count stock, all over the hall except in the robots' work areas. They keep to the right and turn to another job when a robot is in the way. `demo/check_crew.py` runs the workers with two stand-in robots through the shift in a minute and fails if anybody blocks anybody for good. The six workstations stand clear of the driving lanes, and the lanes are one-way. The robots are not told about the workers; they must see them.
 
 Boxes on the arrival table stand one behind another, not side by side: the pads need about 2 cm free on each side. Zing always takes the front one (owner, 22 Dec 2026).
 
@@ -20,9 +25,9 @@ Boxes on the arrival table stand one behind another, not side by side: the pads 
 4. **ROS control**: nodes that are working now, speed commands, robot states, messages between the robots.
 
 ## How it is made
-1. `demo/run.sh <name>` records a run into `demo/data/<name>`: `world.py` is the hall with both robots, `brain.py` one robot's decisions. Each robot has its own SLAM and Nav2. Settings: `LIST=1A,2D,...`, `PEOPLE=3`, `SEED=1`, `MINGLE=1` for the second setting.
+1. `demo/run.sh shift` records the shift into `demo/data/shift` (about 3 hours): `world.py` is the hall with both robots, `brain.py` one robot's decisions. Each robot has its own SLAM and Nav2. Settings: `ROUNDS="1A,2D;7S5,8S1;M"` records only these rounds, `PEOPLE=4`, `SEED=1`. `AFTER=shift_1 demo/run.sh shift` goes on after the last finished round of a recording that broke off, here `shift_1`; the export joins the two. The shift on the page was recorded in two parts this way, rounds 1 to 4 and 5 to 7. Two things in it were corrected afterwards: the workers' first steps in each part, which began up to 3 s before the round, and 55 s of Zing's laser points in round 4, computed again from the recorded hall because the file was cut off.
 2. `demo/parts.py` takes the robots' visible parts and colours out of the CAD files. Only needed after a CAD change.
-3. `demo/export.py scene` and `demo/export.py run <name> "<title>"` write what the page loads into `web/assets`.
-4. `web/`: the page. `npm test` checks the recordings: every box delivered, no contact, poses as in MuJoCo.
+3. `demo/export.py scene` and `demo/export.py run shift` write what the page loads into `web/assets`.
+4. `web/`: the page. `npm test` checks the recording: every box delivered, no contact, poses as in MuJoCo, nothing jumps between rounds.
 
 The workflow in `.github/workflows/pages.yml` publishes `web/`. It starts only by hand, from the Actions tab.

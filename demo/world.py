@@ -1,6 +1,10 @@
 """The hall of the browser demo with Zing AND Ming in it, each with its own sensors in its own ROS 2 domain. Started by run.sh.
 
-    LIST=1A,2D,3B,4E,5C,6F python3 demo/world.py out.pkl        box number and workstation; MINGLE=1: afterwards the operator story
+    python3 demo/world.py out.pkl        the whole shift; ROUNDS="1A,2D;7S5,8S1;M" records only these rounds
+
+A shift is a row of rounds. In each round both robots do one box each and drive back to their base, so that the page can put the rounds one after
+another without end, and Mingle in between whenever the visitor asks for it. 1A: box 1 goes from the belt to workstation A. 7S5: box 7 waits on
+shelf S5 and goes to dispatch. M: Mingle. The workers fill the shelves during unloading and empty the workstations during the orders.
 
 Each robot is a nav/sim_node.py Sim (cameras, lidar, wheel odometry) on one shared physics model. What runs outside this file, per robot:
 RTAB-Map, Nav2, ego.py, wake.py, steps.py and brain.py, which decides. This file is the hall, the robots' bodies and their radio.
@@ -33,15 +37,21 @@ RATE = float(
     os.environ.get("RATE", 0.5)
 )  # simulated seconds per real second at most: leaves both navigation stacks time to think
 DOMAIN = {"": 42, "ming_": 43}
-START = {"": (2.4, 5.2, 1.4), "ming_": (2.6, 3.0, 1.4)}  # one behind the other, on the way to the belt
-WORK = [
-    (-0.8, 3.2, 4.8, 9.2),
-    (10.8, 14.0, -0.8, 9.2),
-]  # x0 x1 y0 y1: the robots' work areas at the belt and the workstations. People keep out of them and walk anywhere else
-BOXES = [b.strip() for b in os.environ.get("LIST", "1A,2D,3B,4E,5C,6F").split(",") if b.strip()]
-STORY = os.environ.get("MINGLE") == "1"
+BASE = {"": (1.3, 5.3, 1.4), "ming_": (1.3, 4.0, 1.4)}  # every round starts and ends here; brain.py has the same places
+SPEC = os.environ.get("ROUNDS", "M;1A,2D;3B,4E;5C,6F;7S5,8S1;9S3,10S6;11S4,12S2")
+ROUNDS = [
+    [(q[: 1 + q[1:2].isdigit()], q[1 + q[1:2].isdigit() :]) for q in r.split(",")] if r != "M" else "M"
+    for r in SPEC.replace(" ", "").split(";")
+]  # (box number, place)
+KIND = ["mingle" if r == "M" else "orders" if r[0][1] in W.SHELVES else "unload" for r in ROUNDS]
+BOXES = [b for r in ROUNDS if r != "M" for b in r]
+STORY = "M" in ROUNDS
+AFTER = os.environ.get("AFTER")  # name of a recording that broke off: this one goes on after the last round it finished
+PLACE = dict(BOXES)
+WORK = [(-0.8, 2.5, 1.7, 9.2)]  # x0 x1 y0 y1: belt, dispatch and the robots' bases. Workers keep out
 PITCH = 0.33  # m between boxes on the belt
-FEED = 0.12  # m/s, belt
+FEED = 0.12  # m/s, belt; the first box comes in from outside three times as fast
+AWAY = [-5.0, 12.0]  # where boxes are that nobody sees: not delivered yet, or gone
 O = mujoco.mjtObj.mjOBJ_BODY
 
 
@@ -54,10 +64,9 @@ def build():
     W.light(s)
     x, y, _ = W.BELT
     for k, _ in enumerate(BOXES):
-        pick.parcel(w, f"parcel{k}", x - k * PITCH, y, pick.TOP + pick.BOX[2] + 0.001, 0.0, rgba=(0.76, 0.55, 0.30, 1))
+        pick.parcel(w, f"parcel{k}", AWAY[0] - k, AWAY[1], pick.BOX[2] + 0.001, 0.0, rgba=(0.76, 0.55, 0.30, 1))
     if STORY:
         net(s)
-    N.People.known = known + WORK
     N.People.add(w)
     b = w.add_body(name="operator", mocap=True, pos=[*DESK[:2], 0])  # seen by lidar and cameras, touches nothing
     for size, z, q in (([0.17, 0.55, 0], 0.75, (0.98, 0.62, 0.05, 1)), ([0.10, 0.06, 0], 1.62, (0.86, 0.66, 0.52, 1))):
@@ -127,7 +136,7 @@ class Unit(dock.Robot):
         self.a = m.actuator(self.pre + "squeeze").id
         self.vel, self.arm, self.spot, self.docking, self.box = (0.0, 0.0), pick.STOW, None, False, None
         self.result = ""
-        x, y, yaw = START[self.pre]
+        x, y, yaw = BASE[self.pre]
         th = self.bal.rest(pick.STOW)
         a = m.joint(self.pre + "root").qposadr[0]
         cy, sy, ct, st = math.cos(yaw / 2), math.sin(yaw / 2), math.cos(th / 2), math.sin(th / 2)
@@ -274,6 +283,199 @@ def smooth(s):
     return s * s * (3 - 2 * s)
 
 
+class Crew(N.People):
+    """The workers. They carry cartons between racks and pallets, count stock, and do the chores the robots' work leaves: while the robots unload, they
+    put the ordered boxes on their shelves; during the orders they take the delivered boxes from the workstations. They keep to the right. With a robot in
+    the way they wait 1.5 s, walk back and take another job first; a colleague behind them makes way. The robots are told nothing.
+    At the end of a round each stands at its own place again (HOME), with empty hands."""
+
+    # where they stand and which way they look: along both sides of the racks and at the pallets. The first four are HOME.
+    # Wherever two of them stand, a robot (0.25 m round) still gets through the aisle
+    SITES = [(4.9, 3.9, 1), (8.6, 2.95, -1), (6.1, 5.5, -1), (4.6, 8.05, 1), (6.1, 3.0, -1), (3.9, 1.4, 1), (8.1, 1.4, 1), (3.0, 0.15, -1), (8.8, 0.15, -1), (3.8, 3.0, -1)]  # fmt: skip
+
+    def __init__(self, m, d, known, seed, moved=lambda box, spot: None):
+        self.d, self.rng, self.moved = (
+            d,
+            np.random.default_rng(seed),
+            moved,
+        )  # moved: a worker put box down at spot, or took it away (None)
+        self.S = [(x, y, f * math.pi / 2) for x, y, f in self.SITES]
+        self.free = len(self.S)  # after these come the places for chores: in front of the shelves and workstations
+        self.front = {}
+        for name, (x, y, yaw) in {**W.SHELVES, **W.STATIONS}.items():
+            self.front[name] = len(self.S)
+            self.S.append((x - 0.55 * math.cos(yaw), y - 0.55 * math.sin(yaw), yaw))
+        x, y = W.SURPRISE
+        solid = (
+            known + WORK + [(x - 0.17, x + 0.17, y - 0.15, y + 0.15)]
+        )  # the robots don't know the loose carton, people see it
+        self.ways = {}
+        for i, a in enumerate(self.S):  # worked out beforehand: planning takes too long to do while driving
+            for j, b in enumerate(self.S[:i]):
+                if i >= self.free and j >= self.free:
+                    continue
+                stand = [
+                    (x - 0.2, x + 0.2, y - 0.2, y + 0.2)
+                    for k, (x, y, _) in enumerate(self.S)
+                    if k not in (i, j) and k < self.free
+                ]  # round the places where somebody may be at work
+                for things in (solid + stand, solid):
+                    self.hall = W.Map(things, 0.3)
+                    q = self.hall.plan(a, b)
+                    if q is not None:
+                        self.ways[i, j], self.ways[j, i] = self.right(q), self.right(q[::-1])
+                        break
+        self.P = []
+        self.chores, self.homing, self.south = [], True, True  # everybody stays at home until the first round
+        for i in range(self.N):
+            p = dict(
+                id=m.body_mocapid[m.body(f"person{i}").id],
+                home=i,
+                site=i,
+                seen=[i],
+                way=None,
+                at=np.array(self.S[i][:2]),
+            )
+            p.update(
+                yaw=self.S[i][2], v=self.rng.uniform(0.95, 1.1), held=0.0, carry=0.0, reach=0.0, count=0.0, chore=None
+            )
+            self.P.append(p)
+            self.begin(p, self.rng.uniform(1, 4))
+
+    def round(self, chores, south):
+        """A new round. chores: (box, "put" or "take", place). south: the aisle with the ramp is free; Mingle needs it for itself."""
+        self.chores, self.homing, self.south = list(chores), False, south
+
+    def done(self):
+        """Everybody is back home with empty hands and has stood there for a second."""
+        return self.homing and all(
+            p["way"] is None and p["site"] == p["home"] and not p["carry"] and p["job"] == "count" and p["spent"] > 1
+            for p in self.P
+        )
+
+    def busy(self):
+        return bool(self.chores) or any(p["chore"] for p in self.P)
+
+    def right(self, q):
+        """The way moved to the right-hand side of the aisle, as far as there is room."""
+        t = np.gradient(q, axis=0)
+        n = np.c_[t[:, 1], -t[:, 0]] / np.maximum(np.hypot(*t.T), 1e-6)[:, None]
+        off = np.zeros(len(q))
+        for o in (0.1, 0.2, 0.3):
+            off = np.where((self.hall.near(q + n * o) > 0.31) & (off > o - 0.15), o, off)
+        s = np.arange(len(q)) * 0.05
+        off = np.convolve(np.pad(off, 8, mode="edge"), np.ones(17) / 17, "valid")
+        off = np.minimum(off, 0.5 * np.minimum(s, s[-1] - s))  # both ends stay exactly where they are
+        return q + n * off[:, None]
+
+    def begin(self, p, rest):
+        """The job at the place just reached."""
+        need = any(c[1] == "put" for c in self.chores) and not p["chore"]
+        if p["chore"]:
+            job = p["chore"][1] if p["site"] == self.front[p["chore"][2]] else "count"
+        elif p["carry"]:
+            job = "put"
+        elif self.homing:
+            job = "count"
+        else:
+            job = "take" if need or self.rng.random() < 0.6 else "count"
+        if job == "take" and need:
+            p["chore"] = self.chores.pop(next(i for i, c in enumerate(self.chores) if c[1] == "put"))
+        p.update(way=None, rest=1.0 if job == "count" and p["chore"] else rest, spent=0.0, job=job)
+
+    def leave(self, p, but=None):
+        """The next place. A chore goes first. Otherwise one where nobody is or heads for, and the one this worker has not seen for longest."""
+        if not p["chore"] and not p["carry"]:
+            k = next((i for i, c in enumerate(self.chores) if c[1] == "take"), None)
+            if k is not None:
+                p["chore"] = self.chores.pop(k)
+        # nobody takes the place somebody has just left either: with a robot in the way he comes back
+        taken = {q for o in self.P if o is not p for q in (o["site"], o["site"] if o["way"] is None else o["come"])}
+        j = None
+        if p["chore"]:
+            j = self.front[p["chore"][2]]
+        elif self.homing and p["home"] not in taken and not (p["carry"] and p["site"] == p["home"]):
+            j = p["home"]
+        # from one shelf to another there is no way of its own: by way of another place
+        if j is None or (j != p["site"] and (p["site"], j) not in self.ways):
+            homes = {o["home"] for o in self.P if o is not p} if self.homing else set()
+            free = [
+                j
+                for j in range(self.free)
+                if (p["site"], j) in self.ways
+                and j not in taken | homes
+                and j != but
+                and (self.south or self.S[j][1] > 1.6)
+            ]
+            if not free:
+                return
+            age = lambda j: p["seen"][::-1].index(j) if j in p["seen"] else 99
+            j = max(free, key=lambda j: (min(age(j), 8), self.rng.random()))
+        if j == p["site"]:
+            self.begin(p, 5.0)
+            return
+        p.update(way=self.ways[p["site"], j], s=0.0, back=False, come=p["site"], site=j, held=0.0)
+
+    def walk(self, dt, robots):
+        for k, p in enumerate(self.P):
+            goal = self.S[p["site"]]
+            if p["way"] is None:  # at work
+                was, p["spent"] = p["spent"] / p["rest"], p["spent"] + dt
+                p["yaw"] += math.remainder(goal[2] - p["yaw"], math.tau) * min(1, 4 * dt)
+                f = p["spent"] / p["rest"]
+                stay = (
+                    self.homing and p["site"] == p["home"] and p["job"] == "count" and not p["chore"] and not p["carry"]
+                )
+                p["count"] = float(p["job"] == "count" and 0.05 < f and (f < 0.95 or stay) and not p["carry"])
+                p["reach"] = 0.0 if p["job"] == "count" else math.sin(math.pi * min(1.0, f)) ** 2
+                if p["job"] != "count" and was <= 0.5 < f:
+                    p["carry"] = float(p["job"] == "take")
+                    c = p["chore"]
+                    if c and p["site"] == self.front[c[2]]:
+                        self.moved(c[0], c[2] if c[1] == "put" else None)
+                        p["chore"] = None
+                if f >= 1 and not stay:
+                    p.update(reach=0.0, count=0.0)
+                    self.leave(p, p.pop("but", None))
+            else:
+                q = p["way"]
+                i = min(int(p["s"] / 0.05), len(q) - 1)
+                p["at"] = at = q[i] + (p["s"] / 0.05 - i) * (q[min(i + 1, len(q) - 1)] - q[i]) * (i < len(q) - 1)
+                step = -1 if p["back"] else 1
+                ahead = q[min(max(i + 8 * step, 0), len(q) - 1)] - at
+                n = np.linalg.norm(ahead)
+                if n > 0.05:
+                    p["yaw"] += math.remainder(math.atan2(ahead[1], ahead[0]) - p["yaw"], math.tau) * min(1, 5 * dt)
+                u = ahead / max(n, 1e-6)
+                robot = any(np.hypot(*(r - at)) < 0.9 and (r - at) @ u > 0 for r in robots)
+                mate = meets = False  # somebody right in front: both stop, the one with the higher number goes back
+                for o in self.P:
+                    r = o["at"] - at
+                    close = o is not p and n > 0.05 and 0 < r @ u < 0.7 and abs(u[0] * r[1] - u[1] * r[0]) < 0.42
+                    mate |= close
+                    meets |= close and o["way"] is not None and o["back"]  # one who had to turn round has no other way
+                if (i >= len(q) - 1 and not p["back"]) or (p["back"] and p["s"] <= 0):
+                    if p["back"]:  # had to turn round: another job, not the same way again
+                        p["way"], p["rest"], p["spent"], p["job"] = None, 5.0, 0.0, "count"
+                        if p["chore"] and p["chore"][1] == "take":
+                            self.chores.append(p["chore"])
+                            p["chore"] = None
+                    else:
+                        p["seen"].append(p["site"])
+                        self.begin(p, self.rng.uniform(4, 6))
+                elif robot or mate:
+                    p["held"] += dt
+                    if p["held"] > (0.3 if meets else 1.5 if robot else 1.5 + 1.5 * (self.N - k)) and not p["back"]:
+                        p.update(back=True, but=p["site"], site=p["come"], held=0.0)
+                    elif p["held"] > 4 and p["back"]:  # blocked on the way back as well
+                        p.update(back=False, site=p.pop("but"), come=p["site"], held=0.0)
+                else:
+                    p["held"] = 0.0
+                    p["s"] = max(0.0, p["s"] + step * p["v"] * dt)
+            self.d.mocap_pos[p["id"]] = [*p["at"], W.height(*p["at"])]
+            self.d.mocap_quat[p["id"]] = [math.cos(p["yaw"] / 2), 0, 0, math.sin(p["yaw"] / 2)]
+
+
 DESK = (9.0, 7.9, -2.2)  # where the operator stands with the tablet
 
 
@@ -283,7 +485,7 @@ class Operator:
     def __init__(self, m, d):
         self.m, self.d, self.at, self.lean, self.steps, self.carry = m, d, DESK, 0.0, 0.0, False
         self.id = m.body("operator").mocapid[0]
-        self.keys, self.t0, self.stage, self.way = None, 0.0, "waits", []
+        self.keys, self.t0, self.stage, self.way, self.walls = None, 0.0, "waits", [], []
         if STORY:
             self.hands = m.body("hands").mocapid[0]
             self.straps = [m.equality(f"strap{i}").id for i in range(4)]
@@ -314,7 +516,7 @@ class Operator:
                     break
             else:
                 self.keys = None
-        self.d.mocap_pos[self.id] = [*self.at[:2], 0]
+        self.d.mocap_pos[self.id] = [*self.at[:2], W.height(*self.at[:2])]
         self.d.mocap_quat[self.id] = [math.cos(self.at[2] / 2), 0, 0, math.sin(self.at[2] / 2)]
         return self.keys is None
 
@@ -352,12 +554,34 @@ class Operator:
         self.steps += go
         self.at = (a + go * (p - a) / far, b + go * (q - b) / far, yaw + max(-0.06, min(0.06, turn)))
 
+    def back(self, robots, step=0.02):
+        """Walk back to the desk, round the racks; stands still while a robot is right ahead. Called at 50 Hz. True on arrival."""
+        if not self.way:
+            self.way = [tuple(q) for q in W.Map(self.walls, 0.35).plan(self.at, DESK)[::4]] + [DESK[:2]]
+        (a, b, yaw), (p, q) = self.at, self.way[0]
+        far = math.dist((a, b), (p, q))
+        if far > 1e-6 and not any(
+            math.dist(r, (a, b)) < 0.9 and (r[0] - a) * (p - a) + (r[1] - b) * (q - b) > 0 for r in robots
+        ):
+            go = min(step, far)
+            turn = math.remainder(math.atan2(q - b, p - a) - yaw, math.tau)
+            self.steps += go
+            self.at = (a + go * (p - a) / far, b + go * (q - b) / far, yaw + max(-0.06, min(0.06, turn)))
+        if far < 0.03 and len(self.way) > 1:
+            self.way.pop(0)
+        elif far < 0.03:
+            turn = math.remainder(DESK[2] - yaw, math.tau)
+            self.at = (*DESK[:2], yaw + max(-0.06, min(0.06, turn)))
+            return abs(turn) < 0.01
+        return False
+
     def serve(self, units, wish):
         """The operator's part of the story. wish: what Zing asks for by radio ("load", "unload")."""
         d, there = self.d, self.move()
         x, y, h = self.centre()
         s, k = math.sin(h), math.cos(h)
-        g = 1 if (self.at[0] - x) * -s + (self.at[1] - y) * k >= 0 else -1  # the side of Mingle the operator is on
+        off = (self.at[0] - x) * -s + (self.at[1] - y) * k  # which side of Mingle the operator is on
+        g = 1 if off >= 0 or wish == "unload" else -1  # at dispatch always the north side, where the conveyor is
         side = lambda r: (x - g * s * r, y + g * k * r, math.atan2(-g * k, g * s))
         if self.stage == "waits" and wish == "load":
             z = d.body("yoke").xpos[2] + L.FLOOR
@@ -404,63 +628,88 @@ class Operator:
             d.mocap_pos[self.hands], d.mocap_quat[self.hands] = p, d.body("carriage").xquat
             self.strap(False, units)
             self.carry, self.stage = True, "unloads"
-            off = (p[0] - g * s * 0.8, p[1] + g * k * 0.8, 0.95, yaw)
+            a, b = W.OUT[0] - 0.2, W.OUT[1]
+            c = side(0.58)[0]
+            end = yaw + math.remainder(-yaw, math.pi)  # the net lies along the conveyor
+            out = (a, b + 0.62, -math.pi / 2)
+            low = pick.TOP + 0.02
             self.follow(
                 [
                     (0, self.at, 0.8, (*p, yaw)),
                     (2.5, side(0.58), 0.1, (p[0], p[1], 0.95, yaw)),
-                    (5, side(1.35), 0, off),
-                    (6, side(1.35), 0, off),
+                    (5, (c, b + 0.62, -math.pi / 2), 0, (c, b, 0.95, end)),
+                    (7.5, out, 0, (a, b, 0.95, end)),
+                    (9, out, 0.5, (a, b, low, end)),
+                    (10, out, 0.5, (a - 0.1, b, low, end)),
+                    (11, out, 0, (a - 0.3, b, low, end)),
+                    (15, out, 0, (a - 1.5, b, low, end)),
                 ]
             )
-        elif self.stage == "unloads" and there:
-            self.stage = "unloaded"
+        elif self.stage == "unloads":
+            self.carry = d.time - self.t0 < 10
+            if there:
+                self.stage, self.way = "unloaded", []
+        elif self.stage == "unloaded" and self.back([u.true()[:2] for u in units]):
+            self.stage = "home"
         return self.stage
 
 
-class Belt:
-    """Brings the next box to the front as soon as the place there is empty."""
+class Boxes:
+    """Every box that no robot holds: on the belt, on a shelf, on the dispatch conveyor, or out of sight. A box on a stand is left to the physics."""
 
     def __init__(self, m, d):
-        self.m, self.d, self.at = m, d, [k * PITCH for k in range(len(BOXES))]
-        self.gone = set()
-        self.adr = [
-            (
-                m.joint(m.body_jntadr[m.body(f"parcel{k}").id]).qposadr[0],
-                m.joint(m.body_jntadr[m.body(f"parcel{k}").id]).dofadr[0],
-            )
-            for k in range(len(BOXES))
-        ]
+        self.m, self.d = m, d
+        self.adr = []
+        for k in range(len(BOXES)):
+            j = m.body_jntadr[m.body(f"parcel{k}").id]
+            self.adr.append((m.jnt_qposadr[j], m.jnt_dofadr[j]))
         rng = np.random.default_rng(5)
         self.off = [(rng.uniform(-0.012, 0.012), math.pi + rng.uniform(-0.08, 0.08)) for _ in BOXES]
+        self.belt = [k for k, (_, to) in enumerate(BOXES) if to in W.STATIONS]  # still on the belt, first one first
+        self.at = {k: 1.9 + i * PITCH for i, k in enumerate(self.belt)}  # m to go to the front
+        self.leaving, self.on = {}, False  # on: the operator has asked for the delivery
+
+    def put(self, k, x, y, z, yaw):
+        a, v = self.adr[k]
+        self.d.qpos[a : a + 7] = [x, y, z, math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+        self.d.qvel[v : v + 6] = 0
+
+    def worker(self, box, spot):
+        """A worker put this box on its shelf, or took it away."""
+        k = [n for n, _ in BOXES].index(box)
+        if spot is None:
+            self.put(k, AWAY[0] - k, AWAY[1], pick.BOX[2] + 0.001, 0)
+        else:
+            x, y, yaw = W.SHELVES[spot]
+            self.put(k, x, y, pick.TOP + pick.BOX[2] + 0.001, yaw + self.off[k][1])
 
     def front(self):
-        return next((k for k in range(len(BOXES)) if k not in self.gone), None)
+        return self.belt[0] if self.belt and self.at[self.belt[0]] <= 0 else None
 
     def step(self, dt, clear):
-        """clear: no robot is at the belt. A box at the front is left to the physics."""
-        k0 = self.front()
-        if k0 is None:
-            return
-        if clear and self.at[k0] > 0:
-            move = min(FEED * dt, self.at[k0])
-            for k in range(k0, len(BOXES)):
+        """clear: no robot is at the belt."""
+        if self.on and self.belt and clear and self.at[self.belt[0]] > 0:
+            first = self.at[self.belt[0]]
+            move = min((3 if first > PITCH else 1) * FEED * dt, first)
+            for k in self.belt:
                 self.at[k] -= move
-        for k in range(k0, len(BOXES)):
-            if self.at[k] <= 0 and k == k0:
-                continue
-            a, v = self.adr[k]
-            dy, yaw = self.off[k]
-            self.d.qpos[a : a + 7] = [
-                W.BELT[0] - self.at[k],
-                W.BELT[1] + dy,
-                pick.TOP + pick.BOX[2] + 0.0005,
-                math.cos(yaw / 2),
-                0,
-                0,
-                math.sin(yaw / 2),
-            ]
-            self.d.qvel[v : v + 6] = 0
+        for k in self.belt:
+            if self.at[k] > 0:
+                self.put(
+                    k,
+                    W.BELT[0] - self.at[k],
+                    W.BELT[1] + self.off[k][0],
+                    pick.TOP + pick.BOX[2] + 0.0005,
+                    self.off[k][1],
+                )
+        for k, (x, y, yaw) in list(self.leaving.items()):
+            x -= 1.5 * FEED * dt
+            if x < W.X0 - 0.3:
+                del self.leaving[k]
+                self.put(k, AWAY[0] - k, AWAY[1], pick.BOX[2] + 0.001, 0)
+            else:
+                self.leaving[k] = (x, y, yaw)
+                self.put(k, x, y, pick.TOP + pick.BOX[2] + 0.0005, yaw)
 
 
 class World:
@@ -474,26 +723,99 @@ class World:
         mujoco.mj_forward(self.m, self.d)
         [u.bal.sense() for u in self.units]
         self.bodies = [Body(self.m, self.d, Z, G), Body(self.m, self.d, G, Z)]
-        self.people = N.People(self.m, self.d, int(os.environ.get("SEED", 1)))
+        self.boxes = Boxes(self.m, self.d)
+        self.people = Crew(self.m, self.d, self.known, int(os.environ.get("SEED", 1)), self.boxes.worker)
         self.op = Operator(self.m, self.d)
-        self.belt = Belt(self.m, self.d)
+        self.op.walls = self.known
         self.frames, self.log, self.radio, self.wish, self.end = [], [], [], "", None
         self.placed = {}
         self.said = {"": {}, "ming_": {}}
-        self.ordered = False
+        self.takes, self.round, self.rounds, self.calm = {}, None, [], None  # takes: which box each robot is picking up
+        for n, r in enumerate(ROUNDS):  # orders whose shelves nobody fills in this recording: filled from the start
+            if KIND[n] == "orders" and not self.partner(n):
+                [self.boxes.worker(*b) for b in r]
+        if AFTER:
+            self.go_on(pickle.load(open(os.path.join(HERE, "data", AFTER, "world.pkl"), "rb")))
+
+    def go_on(self, R):
+        """Boxes, net and operator as they were at the end of the last finished round of recording R. Robots and workers are at their bases then, as they are now."""
+        assert R["spec"] == SPEC, "the other recording has other rounds"
+        self.rounds = [q for q in R["rounds"] if "to" in q]
+        f = [f for f in R["frames"] if f["t"] <= self.rounds[-1]["to"]][-1]
+        for b in [f"parcel{k}" for k in range(len(BOXES))] + ["carriage", "load"] * STORY:
+            a = self.m.jnt_qposadr[self.m.body_jntadr[self.m.body(b).id]]
+            self.d.qpos[a : a + 7] = f["q"][a : a + 7]
+        self.d.mocap_pos[:], self.d.mocap_quat[:] = f["mocap"][:, :3], f["mocap"][:, 3:]
+        done = {b for q in self.rounds for b in q["boxes"]}
+        self.boxes.belt = [k for k in self.boxes.belt if BOXES[k][0] not in done]
+        self.boxes.at = {k: W.BELT[0] - self.d.qpos[self.boxes.adr[k][0]] for k in self.boxes.belt}
+        if any(q["kind"] == "mingle" for q in self.rounds):
+            self.op.stage = "home"
 
     def tell(self, who, text, **more):
         """One line of the story, for the operator's screen and the log."""
         self.log.append(dict(t=round(self.d.time, 2), who=who, text=text, **more))
         print(f"{self.d.time:6.1f} s  {who:8s} {text}", flush=True)
 
-    def order(self):
-        """The operator's command, sent to both robots once both know where they are."""
-        if not self.ordered and all(self.said[p].get("state") == "free" for p in DOMAIN):
-            self.ordered = True
-            msg = dict(who="operator", cmd="unload", list={b[0]: b[1] for b in BOXES}, mingle=STORY)
-            self.radio.append((self.d.time + 0.03, "operator", json.dumps(msg)))
-            self.tell("Operator", "Empty the delivery at the door", list=msg["list"])
+    def partner(self, n):
+        """The unloading round that belongs to an orders round, and the other way round: the first to the first, the second to the second."""
+        other = {"unload": "orders", "orders": "unload"}[KIND[n]]
+        same = [r for r, k in zip(ROUNDS, KIND) if k == other]
+        i = KIND[:n].count(KIND[n])
+        return same[i] if i < len(same) else []
+
+    def shift(self):
+        """One round after the other. The next one starts when robots, workers and operator are all back in their places."""
+        t, n = self.d.time, len(self.rounds)
+        if self.round is None:
+            if not all(self.said[p].get("state") == "free" for p in BASE):
+                return
+        else:
+            kind, boxes = KIND[n - 1], ROUNDS[n - 1]
+            nearly = (
+                self.op.stage in ("unloads", "unloaded", "home")
+                if kind == "mingle"
+                else {b for b, _ in boxes} <= {q.get("box") for q in self.log if q.get("state") == "places"}
+            )
+            if nearly and not self.people.busy():
+                self.people.homing = True
+            home = all(self.said[p].get("state") == "home" and self.said[p].get("round") == n for p in BASE)
+            still = all(abs(u.vel[0]) < 0.01 and abs(u.vel[1]) < 0.01 for u in self.units)
+            if (
+                not (home and still and self.people.done() and (kind != "mingle" or self.op.stage == "home"))
+                or self.boxes.leaving
+            ):
+                self.calm = None
+                return
+            self.calm = self.calm or t
+            if t - self.calm < 1:
+                return
+            self.rounds[-1]["to"] = t
+            if n == len(ROUNDS):
+                self.end = self.end or t + 1
+                return
+        kind, boxes = KIND[n], ROUNDS[n]
+        self.calm, self.round = None, n
+        self.rounds.append(dict(kind=kind, boxes=[] if kind == "mingle" else [b for b, _ in boxes], **{"from": t}))
+        self.boxes.on |= kind == "unload"
+        chores = (
+            [] if kind == "mingle" else [(b, "put" if kind == "unload" else "take", to) for b, to in self.partner(n)]
+        )
+        self.people.round(chores, kind != "mingle")
+        msg = dict(
+            who="operator",
+            cmd=kind,
+            round=n + 1,
+            last=n + 1 == len(ROUNDS),
+            list={} if kind == "mingle" else dict(boxes),
+        )
+        self.radio.append((t + 0.03, "operator", json.dumps(msg)))
+        text = {
+            "unload": "Empty the delivery at the door",
+            "orders": "New orders for dispatch",
+            "mingle": "MINGLE: 5 kg for dispatch",
+        }[kind]
+        self.tell("Network" if kind == "orders" else "Operator", text, list=msg["list"], round=n + 1)
 
     def exchange(self):
         """The robots' Wi-Fi: what one sends the other hears 5 to 30 ms later."""
@@ -515,12 +837,6 @@ class World:
             self.tell(name, m["say"], state=m["state"], box=m.get("box"), to=m.get("to"), raw=s)
         if m.get("ask"):
             self.wish = m["ask"]
-        if m.get("state") == "finished":
-            self.end = self.end or (
-                self.d.time + 4
-                if all((m if p == pre else self.said[p]).get("state") == "finished" for p in DOMAIN)
-                else None
-            )
         self.said[pre] = m
 
     def work(self):
@@ -531,25 +847,35 @@ class World:
             for j in b.jobs:
                 what, *a = j.split()
                 if what == "pick":
-                    u.job("pick", W.BELT, t)
+                    self.takes[u] = (
+                        self.boxes.front() if a[0] == "belt" else next(k for k, q in enumerate(BOXES) if q[1] == a[0])
+                    )
+                    u.job("pick", W.BELT if a[0] == "belt" else W.SHELVES[a[0]], t)
                 elif what == "place":
-                    u.job("place", W.STATIONS[a[0]], t)
+                    u.job("place", W.OUT if a[0] == "out" else W.STATIONS[a[0]], t)
             b.jobs.clear()
-            k = self.belt.front()
-            if u.hand.job == "pick" and u.hand.step == "leave" and u.box is None and k is not None:
-                u.box = k
-                self.belt.gone.add(k)
-                self.belt.at[k] = 0
+            if u.hand.job == "pick" and u.hand.step == "leave" and u.box is None:
+                u.box = self.takes[u]
+                if u.box in self.boxes.belt:
+                    self.boxes.belt.remove(u.box)
             if u.hand.job == "place" and u.hand.step == "leave" and u.box is not None:
-                self.placed[u.box] = t
+                self.placed[u.box] = t, tuple(self.d.body(f"parcel{u.box}").xpos[:2])
+                if PLACE[BOXES[u.box][0]] in W.SHELVES:
+                    self.gone = u, u.box
                 u.box = None
+            if (
+                u.hand.job is None and self.gone and self.gone[0] is u
+            ):  # the robot has let go and is clear: the conveyor takes the box out
+                x = self.d.body(f"parcel{self.gone[1]}")
+                self.boxes.leaving[self.gone[1]] = (x.xpos[0], x.xpos[1], math.atan2(x.xmat[3], x.xmat[0]))
+                self.gone = None
             b.mask()
             s = dict(
                 job=u.hand.job,
                 step=u.hand.step if u.hand.job else "",
                 result=u.result,
                 box=u.box,
-                belt=None if k is None or self.belt.at[k] > 0 else k,
+                belt=None if self.boxes.front() is None else BOXES[self.boxes.front()][0],
                 peer=P.NAMES[u.peer.state],
                 other=P.NAMES[self.units[1 - u.peer.kind].peer.state],
                 op=self.op.stage,
@@ -607,6 +933,7 @@ class World:
                 true=tuple(x.true() for x in u),
                 hits=tuple(b.hits for b in self.bodies),
                 box=tuple(x.box for x in u),
+                crew=tuple(p[k] for p in self.people.P for k in ("carry", "reach", "count")),
             )
         )
 
@@ -632,7 +959,7 @@ class World:
             if i % 25 == 0:
                 self.exchange()
                 self.work()
-                self.order()
+                self.shift()
             for k, b in enumerate(self.bodies):
                 if (i + 25 * k) % 50 == 0:
                     b.scan()
@@ -643,7 +970,7 @@ class World:
                     b.p[key].publish(msg)
             if i % 250 == 0:
                 self.outline()
-            self.belt.step(
+            self.boxes.step(
                 0.002,
                 all(
                     math.hypot(u.true()[0] - W.BELT[0], u.true()[1] - W.BELT[1]) > 1.25 or u.hand.job is None
@@ -669,7 +996,7 @@ class World:
                     return
         self.tell("Hall", "done" if self.end else "out of time")
 
-    start = 0.0
+    start, gone = 0.0, None
 
 
 if __name__ == "__main__":
@@ -679,13 +1006,11 @@ if __name__ == "__main__":
     w = World()
     w.start = time.time()
     try:
-        w.run(float(os.environ.get("UNTIL", 900)))
+        w.run(float(os.environ.get("UNTIL", 2400)))
     except KeyboardInterrupt:
         pass
-    off = {
-        BOXES[k]: round(1000 * float(math.hypot(*(w.d.body(f"parcel{k}").xpos[:2] - W.STATIONS[BOXES[k][1]][:2]))))
-        for k in w.placed
-    }
+    goal = lambda to: W.OUT if to in W.SHELVES else W.STATIONS[to]
+    off = {BOXES[k][0]: round(1000 * math.dist(at, goal(BOXES[k][1])[:2])) for k, (_, at) in w.placed.items()}
     print("boxes off the middle of their stand (mm):", off, "\ncontacts:", [b.hit_log for b in w.bodies], flush=True)
     pickle.dump(
         dict(
@@ -693,6 +1018,9 @@ if __name__ == "__main__":
             log=w.log,
             boxes=BOXES,
             story=STORY,
+            rounds=w.rounds,
+            spec=SPEC,
+            after=AFTER,
             off=off,
             hits=[b.hit_log for b in w.bodies],
             known=w.known,

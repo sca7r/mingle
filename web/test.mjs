@@ -1,15 +1,14 @@
 // test.mjs -- every recorded run must load, and the page's poses must match MuJoCo's. Run by "npm test" before the page goes online.
 import { readFileSync, existsSync } from 'node:fs';
 import assert from 'node:assert';
-import { gunzip, unpack, Run, poses, last } from './run.mjs';
+import { gunzip, unpack, Run, poses, last, heading, follow } from './run.mjs';
 
 const at = p => new URL(`assets/${p}`, import.meta.url), json = p => JSON.parse(readFileSync(at(p)));
 // pads open and arm hanging down: steering beyond 80 degrees brings a wheel within 2 mm of an arm (zing/docs/cad-done.md)
 const tooClose = v => { const arm = (v.swing * 180 / Math.PI % 360 + 360) % 360; return Math.min(v.slide_L, v.slide_R) < .01 && arm >= 260 && arm <= 280 && Math.max(Math.abs(v.steer_L), Math.abs(v.steer_R)) > 80 * Math.PI / 180; };
 const pose = (swing, steer, slide = 0) => ({ swing: swing * Math.PI / 180, slide_L: slide, slide_R: slide, steer_L: 0, steer_R: steer * Math.PI / 180 });
 assert(tooClose(pose(-90, 85)) && tooClose(pose(270, -85)) && !tooClose(pose(-90, 79)) && !tooClose(pose(0, 95)) && !tooClose(pose(-90, 85, .03)));
-const scene = json('scene.json'), runs = json('runs.json');
-assert(Object.keys(runs).length, 'no runs');
+const scene = json('scene.json');
 const mesh = await gunzip(readFileSync(at('meshes.bin.gz')));
 for (const q of scene.meshes) {
   const index = new (q.wide ? Uint32Array : Uint16Array)(mesh, Math.ceil((q.at + q.points * 9) / 4) * 4, q.indices);
@@ -19,8 +18,8 @@ for (const who of ['zing', 'ming']) for (const b of scene.robots[who].filter(b =
   const q = scene.meshes[g.mesh], p = new Int16Array(mesh, q.at, q.points * 3), mid = k => { let lo = 1e9, hi = -1e9; for (let i = k; i < p.length; i += 3) { lo = Math.min(lo, p[i]); hi = Math.max(hi, p[i]); } return (lo + hi) / 2 * q.scale / 32767; };
   assert(Math.hypot(mid(0), mid(1), mid(2)) < .06, `${who}: ${b.name} is drawn ${(1000 * Math.hypot(mid(0), mid(1), mid(2))).toFixed(0)} mm beside its place`);
 }
-for (const name of Object.keys(runs)) {
-  const info = json(`${name}/run.json`), r = new Run(name, info, unpack(info.columns, await gunzip(readFileSync(at(`${name}/motion.bin.gz`)))));
+{
+  const name = 'shift', info = json(`${name}/run.json`), r = new Run(name, info, unpack(info.columns, await gunzip(readFileSync(at(`${name}/motion.bin.gz`)))));
   let worst = 0;
   for (const c of json(`${name}/check.json`)) {
     r.seek(r.times[c.frame]);
@@ -30,6 +29,11 @@ for (const name of Object.keys(runs)) {
     }
   }
   for (const x of r.times) for (const who of ['zing', 'ming']) { r.seek(x); const j = r.get(`${who}.joints`); assert(!tooClose(Object.fromEntries(info.joints.map((n, k) => [n, j[k]]))), `${name}: ${who} steers too far beside its arm at ${x} s`); }
+  for (let k = 0; k < info.people; k++) {                                 // workers work: all over the hall, never pacing one spot
+    const P = [...r.times].filter((_, i) => !(i % 25)).map(x => { r.seek(x); return [x, ...r.get('people').slice(3 * k, 3 * k + 2)]; }), wide = c => Math.max(...P.map(p => p[c])) - Math.min(...P.map(p => p[c]));
+    assert(wide(1) > 4 && wide(2) > 3, `${name}: worker ${k} stays in one corner`);
+    for (const [i, a] of P.entries()) { const b = P.slice(i).find(q => Math.hypot(q[1] - a[1], q[2] - a[2]) > 1); assert((b ?? P.at(-1))[0] - a[0] < 90, `${name}: worker ${k} stays in one spot from ${a[0]} s`); }
+  }
   assert(worst < 0.001, `${name}: a body is ${(1000 * worst).toFixed(1)} mm from where MuJoCo had it`);
   for (const who of ['zing', 'ming']) {
     const R = info.robots[who];
@@ -38,8 +42,22 @@ for (const name of Object.keys(runs)) {
     assert(R.plans.every((p, i) => !i || p[0] >= R.plans[i - 1][0]), 'plans out of order');
   }
   assert(info.log.length > 5 && last(info.log, 1e9, e => e.t) === info.log.length - 1);
-  for (const [b] of info.boxes) assert(info.log.some(e => e.state === 'delivered' && String(e.box) === String(b)), `${name}: box ${b} was not delivered`);
-  for (const who of ['Zing', 'Ming']) assert(info.log.some(e => e.who === who && e.state === 'finished'), `${name}: ${who} did not finish`);
+  // rounds: each does its boxes, Mingle comes only when asked for and the work then goes on where it stopped, and at every change nothing in the hall jumps
+  const R = info.rounds, gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]), turn = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  assert.deepEqual(new Set(R.map(q => q.kind)), new Set(['unload', 'orders', 'mingle']));
+  for (const q of R) for (const b of q.boxes) assert(info.log.some(e => e.state === 'delivered' && e.box === b && e.t > q.from && e.t < q.to), `box ${b} was not delivered in its round`);
+  const M = R.findIndex(q => q.kind === 'mingle'), see = x => { r.seek(x); return { robots: ['zing', 'ming'].map(w => [...r.get(`${w}.pos`), heading(r.quat(`${w}.quat`))]), people: [...r.get('people')], operator: [...r.get('operator')], boxes: Object.fromEntries(info.things.filter(b => b.startsWith('parcel')).map(b => [b, [...r.get(`${b}.pos`)]])) }; };
+  const start = R.findIndex(q => q.kind !== 'mingle'), jobs = []; for (let n = start, i = 0; i < 2 * R.length; i++) { jobs.push(n); n = follow(R, n, false, start).n; }
+  assert(!jobs.includes(M) && jobs[R.length - 1] === start, 'the jobs do not go round in a circle');
+  for (const n of new Set(jobs)) {
+    const next = follow(R, n, false, start).n, asked = follow(R, n, true, start); assert(asked.n === M && follow(R, M, false, asked.back).n === next, 'Mingle does not go back to the work');
+    for (const [a, b, boxes] of [[n, next, true], [n, M, false], [M, next, false]]) {
+      const e = see(R[a].to), s = see(R[b].from), what = `round ${a + 1} to ${b + 1}`, inside = p => p[0] > scene.size[0] - .06;
+      e.robots.forEach((p, k) => assert(gap(p, s.robots[k]) < .35 && turn(p[3], s.robots[k][3]) < .35, `${what}: robot ${k} jumps ${(100 * gap(p, s.robots[k])).toFixed(0)} cm, ${turn(p[3], s.robots[k][3]).toFixed(2)} rad`));
+      for (let k = 0; k < info.people; k++) assert(gap(e.people.slice(3 * k), s.people.slice(3 * k)) < .05, `${what}: worker ${k} jumps`); assert(gap(e.operator, s.operator) < .05, `${what}: the operator jumps`);
+      if (boxes) for (const [id, p] of Object.entries(e.boxes)) { const q = s.boxes[id]; assert(inside(p) === inside(q) && (!inside(p) || gap(p, q) < .03), `${what}: ${id} jumps`); }
+    }
+  }
   assert.equal(info.hits[0] + info.hits[1], 0, `${name}: a robot touched something`);
   console.log(`${name}: ${r.seconds.toFixed(0)} s, poses within ${(1000 * worst).toFixed(2)} mm of MuJoCo's`);
 }

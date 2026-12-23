@@ -19,6 +19,16 @@ SLOPE, RUN, TOP = math.radians(4.7), 1.15, 0.8  # start x, y from, y to; 1:12, t
 BELT = (1.0, 7.4, math.pi)
 STATIONS = {n: (12.6, 0.7 + 1.35 * k, 0.0) for k, n in enumerate("ABCDEF")}
 NET_TABLE = (7.0, 8.65)
+OUT = (0.1, 2.0, math.pi)  # dispatch conveyor
+SHELVES = {
+    "S1": (8.8, 2.2, math.pi),
+    "S2": (8.8, 4.7, math.pi),
+    "S3": (3.4, 4.7, 0.0),
+    "S4": (4.6, 5.3, -math.pi / 2),
+    "S5": (7.4, 5.3, -math.pi / 2),
+    "S6": (10.6, 8.4, math.pi / 2),
+}  # where ordered boxes wait: at the ends and the north side of the racks and by the north wall; the angle a robot has when it faces the shelf
+DEMO_RAMP = (4.4, 0.1, 1.5)
 SURPRISE = (7.3, 3.75)  # a carton nobody told the robots about
 
 
@@ -178,7 +188,7 @@ def furnish(s, hall=None):  # hall="demo": see BELT
         drum(-0.45, 5.4, (0.75, 0.15, 0.12, 1))
         box([*SURPRISE, 0.16], [0.17, 0.15, 0.16], cartons[2])  # not in known
     elif hall == "demo":
-        ramp(4.4, 0.1, 1.5)
+        ramp(*DEMO_RAMP)
         rack(3.6, 8.6, 2.2, 0.8)
         rack(3.6, 8.6, 4.7, 0.8)
         rack(2.4, 9.6, -0.5, 0.5)
@@ -193,30 +203,29 @@ def furnish(s, hall=None):  # hall="demo": see BELT
         drum(-0.5, 5.1, (0.75, 0.15, 0.12, 1))
         cone(2.3, 8.7)
         cone(11.2, 8.6)
-        x, y, _ = BELT
-        pick.stand(w, *BELT, "belt")
-        known.append((X0, x + 0.09, y - 0.24, y + 0.24))
-        box(
-            [(X0 + x - 0.115) / 2, y, pick.TOP - 0.025],
-            [(x - 0.115 - X0) / 2, 0.19, 0.025],
-            c=(0.16, 0.17, 0.19, 1),
-            name="belt_bed",
-        )
-        for g in (1, -1):
-            box(
-                [(X0 + x - 0.115) / 2, y + g * 0.205, pick.TOP - 0.02],
-                [(x - 0.115 - X0) / 2, 0.015, 0.04],
-                c=(0.93, 0.42, 0.08, 1),
-            )
-            [
-                box(
-                    [q, y + g * 0.19, (pick.TOP - 0.05) / 2],
-                    [0.02, 0.02, (pick.TOP - 0.05) / 2],
-                    c=(0.36, 0.38, 0.42, 1),
-                )
-                for q in (-0.6, 0.1)
-            ]
-        box([X0 + 0.004, y, 0.62], [0.006, 0.42, 0.62], c=(0.22, 0.24, 0.27, 1), solid=0, name="hatch")
+        for (x, y, _), name in ((BELT, "belt"), (OUT, "out")):  # conveyors through the wall: goods in, dispatch
+            pick.stand(w, x, y, math.pi, name)
+            known.append((X0, x + 0.09, y - 0.24, y + 0.24))
+            a, b = (X0 + x - 0.115) / 2, (x - 0.115 - X0) / 2
+            box([a, y, pick.TOP - 0.025], [b, 0.19, 0.025], c=(0.16, 0.17, 0.19, 1), name=f"{name}_bed")
+            for g in (1, -1):
+                box([a, y + g * 0.205, pick.TOP - 0.02], [b, 0.015, 0.04], c=(0.93, 0.42, 0.08, 1))
+                [
+                    box(
+                        [q, y + g * 0.19, (pick.TOP - 0.05) / 2],
+                        [0.02, 0.02, (pick.TOP - 0.05) / 2],
+                        c=(0.36, 0.38, 0.42, 1),
+                    )
+                    for q in (-0.6, x - 0.9)
+                    if q == -0.6 or x > 0.5
+                ]
+            box([X0 + 0.004, y, 0.62], [0.006, 0.42, 0.62], c=(0.22, 0.24, 0.27, 1), solid=0, name=f"hatch_{name}")
+        for name, (x, y, yaw) in SHELVES.items():
+            pick.stand(w, x, y, yaw, f"shelf{name}")
+            c, s_ = abs(math.cos(yaw)), abs(math.sin(yaw))
+            hx, hy = 0.12 * c + 0.24 * s_, 0.12 * s_ + 0.24 * c
+            known.append((x - hx, x + hx, y - hy, y + hy))
+            sign(f"SHELF{name}", name, (90, 96, 104), x - 0.62 * math.cos(yaw), y - 0.62 * math.sin(yaw), 0.42, 0.21)
         for name, (x, y, _) in STATIONS.items():
             pick.stand(w, x, y, 0, f"station{name}")
             known.append((x - 0.09, X1, y - 0.675, y + 0.675))
@@ -349,13 +358,13 @@ def furnish(s, hall=None):  # hall="demo": see BELT
     )
     if hall == "demo":
         for x0, x1, y0, y1, c in (
-            (0.5, 1.9, 0.5, 2.8, (0.20, 0.66, 0.36, 1)),
+            (0.3, 2.8, 0.25, 2.6, (0.20, 0.66, 0.36, 1)),
             (5.8, 8.2, 6.2, 7.6, (0.55, 0.36, 0.80, 1)),
         ):
             [line(x0, x1, y - 0.03, y + 0.03, c) for y in (y0, y1)]
             [line(x - 0.03, x + 0.03, y0, y1, c) for x in (x0, x1)]
         [line(3.4, 10.4, y - 0.025, y + 0.025) for y in (3.45, 5.45)]
-        sign("DISPATCH", "DISPATCH", (52, 150, 84), 1.2, 0.28, 1.3, 0.3)
+        sign("DISPATCH", "DISPATCH", (52, 150, 84), 1.9, 1.4, 1.3, 0.3)
         sign("MINGLE", "MINGLE", (128, 84, 190), 7.0, 5.95, 1.1, 0.3)
         sign("GOODSIN", "GOODS IN", (90, 96, 104), 2.1, 6.55, 1.3, 0.3)
         return known
@@ -369,6 +378,14 @@ def furnish(s, hall=None):  # hall="demo": see BELT
         sign(f"PICK{k}", f"PICK {k + 1}", (90, 96, 104), PICKS[k][0], PICKS[k][1] - 0.55, 0.8, 0.25)
         sign(f"DROP{k}", f"DROP {k + 1}", (90, 96, 104), DROPS[k][0], DROPS[k][1] - 0.55, 0.8, 0.25)
     return known
+
+
+def height(x, y):
+    """Floor height in the demo hall: 0, or the ramp."""
+    rx, y0, y1 = DEMO_RAMP
+    rise = RUN * math.cos(SLOPE)
+    far = min(x - rx, rx + 2 * rise + TOP - x)
+    return min(far, rise) * math.tan(SLOPE) if far > 0 and y0 < y < y1 else 0.0
 
 
 def spots(known, n, seed, room=0.55):

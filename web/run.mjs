@@ -22,7 +22,16 @@ export function unpack(head, buffer) {
 export class Run {
   constructor(name, info, columns) {
     this.name = name; this.info = info; this.columns = columns;
-    this.times = columns.t[0]; this.seconds = this.times[this.times.length - 1];
+    this.times = columns.t[0]; this.seconds = this.times[this.times.length - 1]; this.joins = {};
+  }
+  /** Rounds are played in any order. A robot stands a few centimetres elsewhere at the end of one than at the start of another, so it starts from where it stood
+      and comes back to its recorded way while it drives off, over the first 1.6 m. from, to: [x, y, yaw]. */
+  join(who, from, to) { const turn = Math.atan2(Math.sin(from[2] - to[2]), Math.cos(from[2] - to[2])); this.joins[who] = { x: to[0], y: to[1], dx: from[0] - to[0], dy: from[1] - to[1], turn, far: 0 }; }
+  /** Position and turn of a robot's body, with that. */
+  root(who) {
+    const pos = this.get(`${who}.pos`), q = this.quat(`${who}.quat`), j = this.joins[who]; if (!j) return { pos, quat: q };
+    j.far = Math.max(j.far, Math.hypot(pos[0] - j.x, pos[1] - j.y)); const s = Math.min(1, j.far / 1.6), w = 1 - s * s * (3 - 2 * s); if (w <= 0) { delete this.joins[who]; return { pos, quat: q }; }
+    return { pos: [pos[0] + w * j.dx, pos[1] + w * j.dy, pos[2]], quat: times([Math.cos(w * j.turn / 2), 0, 0, Math.sin(w * j.turn / 2)], q) };
   }
   /** Sets the moment every later get() is about. */
   seek(t) {
@@ -33,6 +42,14 @@ export class Run {
   }
   get(name) { return this.columns[name].map(c => c[this.i] + (c[Math.min(this.i + 1, c.length - 1)] - c[this.i]) * this.f); }
   quat(name) { const q = this.get(name), n = Math.hypot(...q) || 1; return q.map(x => x / n); }
+}
+
+export const heading = ([w, x, y, z]) => Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+
+/** What comes after round n: Mingle if somebody asked for it, otherwise the next task, and after the last one the first again. back: where to go on after Mingle. */
+export function follow(rounds, n, wanted, back) {
+  const mingle = rounds.findIndex(r => r.kind === 'mingle'), jobs = rounds.map((_, i) => i).filter(i => i !== mingle), next = n === mingle ? back : jobs[(jobs.indexOf(n) + 1) % jobs.length];
+  return wanted && n !== mingle && mingle >= 0 ? { n: mingle, back: next } : { n: next, back: next };
 }
 
 /** Newest entry of a list [[time, ...], ...] at time t: its index, or -1. */

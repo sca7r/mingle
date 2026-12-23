@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { gunzip, unpack, Run, last } from './run.mjs';
+import { gunzip, unpack, Run, last, heading, follow } from './run.mjs';
 import { COLOR, small } from './look.mjs';
 import { hall, things } from './hall.mjs';
 import { Robot, Person, PathLine, readMeshes } from './actors.mjs';
@@ -29,7 +29,7 @@ const orbit = new OrbitControls(camera, renderer.domElement); orbit.enableDampin
 
 // ---- load ----
 await document.fonts.load('600 20px Barlow').catch(() => {});
-const [S, RUNS, packed] = await Promise.all([get('scene.json').then(r => r.json()), get('runs.json').then(r => r.json()), get('meshes.bin.gz').then(r => r.arrayBuffer())]);
+const SHIFT = 'shift', [S, packed, info, motion] = await Promise.all([get('scene.json').then(r => r.json()), get('meshes.bin.gz').then(r => r.arrayBuffer()), get(`${SHIFT}/run.json`).then(r => r.json()), get(`${SHIFT}/motion.bin.gz`).then(r => r.arrayBuffer())]);
 progress(.35); $('#progress').textContent = 'Putting the robots together…';
 const shapes = readMeshes(S, await gunzip(packed)), house = hall(scene, S), windows = makeWindows(S, BASE);
 const [RX, RY0, RY1, SLOPE, LONG, TOP] = S.ramp, RISE = LONG * Math.cos(SLOPE), floor = (x, y) => y > RY0 && y < RY1 && x > RX && x < RX + 2 * RISE + TOP ? Math.min(x - RX, RX + 2 * RISE + TOP - x, RISE) * Math.tan(SLOPE) + .002 : 0;
@@ -38,60 +38,60 @@ const lines = { zing: new PathLine(scene, COLOR.zing), ming: new PathLine(scene,
 const operator = new Person(scene, 3), crowd = [0, 1, 2, 4, 5].map(k => new Person(scene, k));
 progress(.7);
 
-// ---- a run and its story ----
-const KIND = { fetches: 'drive', carries: 'carry', picks: 'hand', places: 'hand', waits: 'wait', 'to the meeting point': 'drive', joined: 'joined', 'joined drive': 'joined', parting: 'joined' };
-let run = null, moving = {}, t = 0, playing = false, speed = 0, view = 'follow', chosen = 'zing', called = new Set(), calls = [], ticket = 0;
-let fill = null;                                                         // the command the page is waiting for
-const now = { step: {}, peer: {}, led: {}, plan: {}, joined: false };
+// ---- the shift: one long recording, cut into rounds. The page plays unloading and orders in a circle, and Mingle after the round in which somebody asks for it ----
+const KIND = { fetches: 'drive', returns: 'drive', carries: 'carry', picks: 'hand', places: 'hand', waits: 'wait', 'to the meeting point': 'drive', joined: 'joined', 'joined drive': 'joined', parting: 'joined' };
+const TASK = { unload: 'Unload the door', orders: 'Orders for dispatch', mingle: 'Mingle' };
+const run = new Run(SHIFT, info, unpack(info.columns, await gunzip(motion))), R = info.rounds, moving = things(scene, S, run); windows.use(run);
+crowd.forEach((p, k) => { p.root.visible = k < info.people; });
+let t = 0, playing = false, speed = 0, view = 'follow', chosen = 'zing', at = 0, wanted = false, back = R.findIndex(r => r.kind !== 'mingle'), held = null;
+let fill = null, walked = [], cut = true;                                // fill: the command the page is waiting for
+const now = { step: {}, peer: {}, led: {}, plan: {}, joined: false }, isBox = b => b.startsWith('parcel');
 
-async function open(name) {
-  const mine = ++ticket; playing = false; $('#call').hidden = true;
-  const info = await get(`${name}/run.json`).then(r => r.json()), columns = unpack(info.columns, await gunzip(await get(`${name}/motion.bin.gz`).then(r => r.arrayBuffer())));
-  if (mine !== ticket) return;                                            // another setting was chosen meanwhile
-  for (const o of Object.values(moving).flat()) scene.remove(o);
-  run = new Run(name, info, columns); moving = things(scene, S, run); windows.use(run); called = new Set(); t = 0;
-  crowd.forEach((p, k) => { p.root.visible = k < info.people; });
-  story(); lanes(); findBeeps(); $('#time').max = run.seconds.toFixed(1);
-  all('#runs button').forEach(b => b.classList.toggle('on', RUNS[b.dataset.first].title === RUNS[name].title)); lists(name);
-  seek(calls[0] ? Math.max(0, calls[0].t - .5) : 0); offer(calls[0]);
+const where = w => { const p = run.root(w); return [p.pos[0], p.pos[1], heading(p.quat)]; };
+/** Starts round n where the last one ended: robots drive on from where they stand, boxes stay where they are while Mingle works. */
+function enter(n) {
+  const from = ROBOTS.map(where), boxes = held ?? Object.fromEntries(info.things.filter(isBox).map(b => [b, [run.get(`${b}.pos`), run.quat(`${b}.quat`)]]));
+  at = n; now.round = R[n]; t = R[n].from; run.joins = {}; run.seek(t); ROBOTS.forEach((w, k) => run.join(w, from[k], where(w)));
+  held = R[n].kind === 'mingle' ? boxes : null; if (held) wanted = false;
+  walked = []; lanes(); label();
 }
-function story() {
-  const L = run.info.log, order = L.find(e => e.who === 'Operator'), both = run.info.story && L.filter(e => e.state === 'ready').at(-1); calls = [];
-  if (order) calls.push({ t: order.t, text: run.info.story ? 'You are the operator. Two boxes have arrived.' : `You are the operator. ${run.info.boxes.length} boxes have arrived. The robots have your list.`, button: 'Empty the delivery', kind: 'unload' });
-  if (both) calls.push({ t: both.t + .1, text: 'Next is a 5 kg load. One robot carries 1.5 kg.', button: 'Mingle', kind: 'mingle' });
+function label() {
+  const r = R[at], mingling = r.kind === 'mingle', b = $('#mingle'); $('#taskname').textContent = TASK[r.kind]; $('#tasknote').textContent = mingling ? '5 kg' : `boxes ${r.boxes.join(' and ')}`;
+  b.textContent = mingling ? 'Mingling' : wanted ? 'Mingle is next' : 'Mingle'; b.disabled = mingling; b.setAttribute('aria-pressed', wanted); b.title = wanted ? 'They finish these boxes first. Press again to cancel.' : 'Call both robots for a 5 kg load';
+  $('#time').min = r.from; $('#time').max = r.to;
 }
+$('#mingle').onclick = () => { wanted = !wanted; if (fill) $('#callgo').click(); label(); if (wanted && !playing) play(true); };
 function lanes() {
   for (const w of ROBOTS) {
-    const L = run.info.log.filter(e => e.who === NAME[w] && e.state), el = $(`#lane-${w}`); el.replaceChildren();
-    L.forEach((e, i) => { const k = KIND[e.state]; if (!k) return; const end = L[i + 1]?.t ?? run.seconds, s = document.createElement('i'); s.className = k; s.style.left = `${100 * e.t / run.seconds}%`; s.style.width = `${100 * (end - e.t) / run.seconds}%`; el.append(s); });
+    const { from, to } = R[at], long = to - from, L = info.log.filter(e => e.who === NAME[w] && e.state && e.t >= from && e.t < to), el = $(`#lane-${w}`); el.replaceChildren();
+    L.forEach((e, i) => { const k = KIND[e.state]; if (!k) return; const end = L[i + 1]?.t ?? to, s = document.createElement('i'); s.className = k; s.style.left = `${100 * (e.t - from) / long}%`; s.style.width = `${100 * (end - e.t) / long}%`; el.append(s); });
   }
 }
-const skipCalls = to => calls.forEach((c, i) => { if (c.t <= to) called.add(i); else called.delete(i); });
-function seek(x) { t = Math.min(run.seconds, Math.max(0, x)); cut = true; nextLook = 0; draw(performance.now() / 1000); }
-function play(on) { playing = on; if (on && t >= run.seconds - .05) { t = 0; skipCalls(0); } $('#play').textContent = on ? '❚❚' : '▶'; $('#play').setAttribute('aria-label', on ? 'Pause' : 'Play'); if (on) { fill = null; $('#call').hidden = true; } }
+function seek(x) { t = Math.min(R[at].to, Math.max(R[at].from, x)); cut = true; nextLook = 0; draw(performance.now() / 1000); }
+function play(on) { playing = on; $('#play').textContent = on ? '❚❚' : '▶'; $('#play').setAttribute('aria-label', on ? 'Pause' : 'Play'); if (on) { fill = null; $('#call').hidden = true; } }
 
-// the visitor is the operator: the run waits for the command, and goes on by itself after a while
-function offer(c) {
-  if (!c) { play(true); return; }
-  play(false); $('#call').hidden = false; $('#call').className = c.kind; $('#calltext').textContent = c.text; $('#callname').textContent = c.button; fill = { c, at: performance.now(), wait: 9000 };
-}
-$('#callgo').onclick = () => { if (!fill) return; called.add(calls.indexOf(fill.c)); fill = null; play(true); };
+// the visitor is the operator: the shift starts with the command, and by itself after a while
+function offer() { play(false); $('#call').hidden = false; $('#callname').textContent = 'Empty the delivery'; $('#calltext').textContent = `You are the operator. ${R.filter(r => r.kind === 'unload').flatMap(r => r.boxes).length} boxes have arrived at the door. For a heavy load, press Mingle at any time.`; fill = { at: performance.now(), wait: 9000 }; }
+$('#callgo').onclick = () => { if (fill) play(true); };
 
 // ---- drawing one moment ----
 const state = (list, x) => list[last(list, x)] ?? list[0], ropeAt = V(), hand = [V(), V()];
-let walked = [], busy = [], cut = true, text = {};
+const LOAD = R.find(r => r.kind === 'mingle')?.from ?? 0; let busy = [], text = {};
 function draw(clock) {
   run.seek(t);
-  const I = run.info, led = state(I.led, t), step = state(I.step, t), peer = state(I.peer, t), vel = run.get('vel');
+  const I = info, led = state(I.led, t), step = state(I.step, t), peer = state(I.peer, t), vel = run.get('vel');
   ROBOTS.forEach((w, k) => {
     now.led[w] = led[k + 1]; now.step[w] = step[k + 1]; now.peer[w] = peer[k + 1]; robots[w].pose(run, now.led[w], floor);
     const R = I.robots[w], i = last(R.plans, t), going = i >= 0 && t - R.plans[i][0] < 2.5 && !now.step[w]; now.plan[w] = going ? R.plans[i][1] : null; now[`key${w}`] = i;
   });
   now.joined = ['TUG', 'MINGLE', 'RELEASE'].includes(now.peer.zing) && now.peer.ming !== 'SOLO';
   for (const w of ['zing', 'ming', 'mingle']) { const src = w === 'mingle' ? 'zing' : w, show = now.plan[src] && (w === 'mingle') === now.joined && !(w === 'ming' && now.joined); if (show) lines[w].show(now.plan[src], robots[src].at, floor, calm ? 0 : clock, `${run.name}${now[`key${src}`]}`); else lines[w].hide(); }
-  for (const b of I.things) { moving[b].position.set(...run.get(`${b}.pos`)); const q = run.quat(`${b}.quat`); moving[b].quaternion.set(q[1], q[2], q[3], q[0]); }
-  if (moving.ropes) for (const l of moving.ropes) { const pts = l.userData.map(([b, p]) => moving[b].localToWorld(V(...p))); moving.carriage.updateMatrixWorld(); l.geometry.dispose(); const c = new THREE.CurvePath(); for (let i = 1; i < pts.length; i++) c.add(new THREE.LineCurve3(pts[i - 1], pts[i])); l.geometry = new THREE.TubeGeometry(c, 24, .0045, 6); }
-  if (I.people) { const p = run.get('people'); for (let k = 0; k < I.people; k++) walk(crowd[k], k, p[3 * k], p[3 * k + 1], p[3 * k + 2], {}); }
+  for (const b of I.things) {                                              // boxes outside the hall are not seen; between two Mingles the next load lies ready on its table
+    if (!isBox(b)) run.seek(R[at].kind === 'mingle' ? t : LOAD); const [p, q] = held && isBox(b) ? held[b] : [run.get(`${b}.pos`), run.quat(`${b}.quat`)]; run.seek(t);
+    moving[b].position.set(...p); moving[b].quaternion.set(q[1], q[2], q[3], q[0]); moving[b].visible = p[0] > S.size[0] - .06;
+  }
+  if (moving.ropes) for (const l of moving.ropes) { l.visible = moving.load.visible; const pts = l.userData.map(([b, p]) => moving[b].localToWorld(V(...p))); moving.carriage.updateMatrixWorld(); l.geometry.dispose(); const c = new THREE.CurvePath(); for (let i = 1; i < pts.length; i++) c.add(new THREE.LineCurve3(pts[i - 1], pts[i])); l.geometry = new THREE.TubeGeometry(c, 24, .0045, 6); }
+  const p = run.get('people'), job = run.get('crew'); for (let k = 0; k < I.people; k++) walk(crowd[k], k, p[3 * k], p[3 * k + 1], p[3 * k + 2], { box: job[3 * k] > .5, reach: job[3 * k + 1], tablet: job[3 * k + 2] > .5 });
   const [ox, oy, oa, lean, , carry] = run.get('operator'); let hands = null;
   if (moving.carriage && carry > .5) { moving.carriage.updateMatrixWorld(); const c = moving.carriage, l = c.worldToLocal(V(ox, oy, c.position.z)), g = Math.sign(l.y) || 1; hands = [1, -1].map((s, k) => c.localToWorld(hand[k].set(g * s * .2, g * .15, .01))); }
   walk(operator, 'op', ox, oy, oa, { lean, hands, tablet: carry <= .5 && lean < .1 });
@@ -101,19 +101,19 @@ function draw(clock) {
     const e = I.log[lastOf(NAME[w])], el = $(`.robot[data-who="${w}"]`), text = e && (DOCKING[e.dock] ?? e.text), say = e ? `${text[0].toUpperCase()}${text.slice(1)}` : 'Switched on'; put(`${w}say`, el.querySelector('.text'), say);
     const l = el.querySelector('.light'), safe = now.led[w] === 'green'; put(`${w}led`, l, safe ? 'Safe to approach' : 'Keep clear'); l.title = l.textContent; l.classList.toggle('safe', safe);
   }
-  const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; put('clock', $('#clock'), `${mm(t)} / ${mm(run.seconds)}`); $('#time').value = t; $('#head').style.left = `${100 * t / run.seconds}%`;
+  const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; const { from, to } = R[at]; put('clock', $('#clock'), `${mm(t - from)} / ${mm(to - from)}`); $('#time').value = t; $('#head').style.left = `${100 * (t - from) / (to - from)}%`;
 }
 const put = (k, el, v) => { if (text[k] !== v) { text[k] = v; el.textContent = v; } };
 const DOCKING = { PAIR: 'greets the other robot', MEET: 'looks for the other robot', ALIGN: 'lines up', INSERT: 'brings the arms together', SQUEEZE: 'closes the lock', TUG: 'pulls to test the lock', MINGLE: 'locked', RELEASE: 'opens the lock', SOLO: 'free again', BACKOFF: 'backs off and tries again' };
-function lastOf(who) { for (let i = last(run.info.log, t, e => e.t); i >= 0; i--) if (run.info.log[i].who === who) return i; return -1; }
+function lastOf(who) { for (let i = last(info.log, t, e => e.t); i >= 0; i--) if (info.log[i].who === who) return i; return -1; }
 function walk(person, k, x, y, a, more) {
   const o = walked[k] ??= { x, y, s: 0 }, d = Math.hypot(x - o.x, y - o.y); if (d < .6) o.s += d; o.x = x; o.y = y;
-  busy[k] = (busy[k] ?? 0) + ((playing && d > .0008 ? 1 : 0) - (busy[k] ?? 0)) * .12; person.pose(x, y, a, o.s, busy[k], more);
+  busy[k] = (busy[k] ?? 0) + ((playing && d > .0008 ? 1 : 0) - (busy[k] ?? 0)) * .12; person.pose(x, y, a, o.s, busy[k], { ...more, z: floor(x, y) });
 }
 
 // ---- the robots' beeper: one short = the box is off the belt, one long = locked together. Off until the visitor wants it ----
-let speaker = null, beeps = [];
-function findBeeps() { const rise = (list, on) => [1, 2].flatMap(k => list.filter((e, i) => on(e[k]) && !(i && on(list[i - 1][k]))).map(e => e[0])); beeps = [...rise(run.info.step, s => s === 'pick leave').map(at => [at, .14]), ...[...new Set(rise(run.info.peer, s => s === 'MINGLE'))].map(at => [at, .5])]; }
+let speaker = null;
+const beeps = (() => { const rise = (list, on) => [1, 2].flatMap(k => list.filter((e, i) => on(e[k]) && !(i && on(list[i - 1][k]))).map(e => e[0])); return [...rise(info.step, s => s === 'pick leave').map(at => [at, .14]), ...[...new Set(rise(info.peer, s => s === 'MINGLE'))].map(at => [at, .5])]; })();
 function beep(seconds) {
   const o = speaker.createOscillator(), g = speaker.createGain(), a = speaker.currentTime; o.type = 'square'; o.frequency.value = 2300; o.connect(g).connect(speaker.destination);
   g.gain.setValueAtTime(0, a); g.gain.linearRampToValueAtTime(.05, a + .005); g.gain.setValueAtTime(.05, a + seconds - .005); g.gain.linearRampToValueAtTime(0, a + seconds); o.start(a); o.stop(a + seconds);
@@ -122,7 +122,7 @@ $('#sound').onclick = () => { const on = $('#sound').getAttribute('aria-pressed'
 
 // ---- the film: where to look, from where ----
 const target = V(6, 4.5, .4), eye = V(-1, -6, 9), want = { target: V(), eye: V() }, ray = new THREE.Ray(), hitAt = V(); let angle = -1.1, height = .7, nextLook = 0, hero = 'zing', since = 0;
-function interest(w) { const s = now.step[w], v = Math.abs(run.get('vel')[w === 'zing' ? 0 : 2]); return (s ? 4 : 0) + (run.info.log[lastOf(NAME[w])]?.state === 'carries' ? 2 : 0) + (v > .05 ? 1.5 : 0); }
+function interest(w) { const s = now.step[w], v = Math.abs(run.get('vel')[w === 'zing' ? 0 : 2]); return (s ? 4 : 0) + (info.log[lastOf(NAME[w])]?.state === 'carries' ? 2 : 0) + (v > .05 ? 1.5 : 0); }
 const box = ({ root: { position: q } }) => new THREE.Box3(V(q.x - .3, q.y - .3, 0), V(q.x + .3, q.y + .3, 1.85)), standing = () => [operator, ...crowd].filter(p => p.root.visible).map(box);
 function blocked(from, to, things) { ray.origin.copy(to); ray.direction.copy(from).sub(to); const far = ray.direction.length(); ray.direction.normalize(); let n = 0; for (const b of things) { const p = ray.intersectBox(b, hitAt); if (p && p.distanceTo(to) < far) n++; } return n; }
 function crowded(p, things) { let n = 0; for (const b of things) if (b.distanceToPoint(p) < .9) n++; return n; }      // a shelf right in front of the lens
@@ -148,19 +148,14 @@ function film(v) { view = v; nextLook = 0; all('#views button').forEach(b => b.c
 orbit.addEventListener('start', () => { if (view !== 'free') film('free'); });
 
 // ---- controls ----
-const first = {}; for (const [k, r] of Object.entries(RUNS)) first[r.title] ??= k;
-for (const [title, k] of Object.entries(first)) { const b = document.createElement('button'); b.textContent = title; b.dataset.first = k; b.onclick = () => open(k).catch(fail); $('#runs').append(b); }
-function lists(name) { const same = Object.entries(RUNS).filter(([, r]) => r.title === RUNS[name].title); $('#list').hidden = same.length < 2; $('#list').replaceChildren(...same.map(([k], i) => new Option(`List ${i + 1}`, k, false, k === name))); }
-$('#list').onchange = e => open(e.target.value).catch(fail);
-const fail = () => { $('#call').hidden = false; $('#calltext').textContent = 'This recording could not be loaded.'; $('#callname').textContent = 'Reload the page'; $('#callgo').onclick = () => location.reload(); };
 all('#views button').forEach(b => { b.onclick = () => film(b.dataset.view); });
 $('#pace').onclick = () => { speed = { 0: 1, 1: 4, 4: 0 }[speed]; $('#pace').textContent = speed ? `${speed}×` : 'Auto'; };
-const choose = w => { chosen = w; all('.robot').forEach(b => b.setAttribute('aria-pressed', b.dataset.who === w)); if (run) draw(performance.now() / 1000); };
+const choose = w => { chosen = w; all('.robot').forEach(b => b.setAttribute('aria-pressed', b.dataset.who === w)); draw(performance.now() / 1000); };
 all('.robot').forEach(b => { b.onclick = () => { choose(b.dataset.who); if (view !== 'hall') film(b.dataset.who); }; });
 $('#play').onclick = () => { if (fill) $('#callgo').click(); else play(!playing); };
-$('#time').oninput = e => { fill = null; $('#call').hidden = true; skipCalls(+e.target.value); seek(+e.target.value); if (!playing) play(true); };
+$('#time').oninput = e => { fill = null; $('#call').hidden = true; seek(+e.target.value); if (!playing) play(true); };
 const about = $('#about'); $('#info').onclick = () => about.showModal(); $('#close').onclick = () => about.close(); about.onclick = e => { if (e.target === about) about.close(); };
-addEventListener('keydown', e => { if (about.open || /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.key === ' ') return; if (e.key === ' ') { e.preventDefault(); $('#play').click(); } if (/^Arrow(Left|Right)$/.test(e.key) && run && e.target.tagName !== 'SELECT') { e.preventDefault(); const x = t + (e.key === 'ArrowLeft' ? -5 : 5); skipCalls(x); seek(x); } });
+addEventListener('keydown', e => { if (about.open || /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.key === ' ') return; if (e.key === ' ') { e.preventDefault(); $('#play').click(); } if (/^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); seek(t + (e.key === 'ArrowLeft' ? -5 : 5)); } });
 
 // ---- windows: a button opens one and minimises the last; a window dragged away stays. On a phone they fill the sheet ----
 const wins = all('.win'), shorts = { operator: 'Operator', slam: 'SLAM', path: 'Path', ros: 'ROS 2' }, tabs = new Map();
@@ -170,7 +165,7 @@ function show(w, on) {
   for (const o of wins) if (o === w ? !on : on && (phone.matches || !o.classList.contains('moved'))) { o.classList.remove('open'); home(o); }
   if (on) w.classList.add('open');
   for (const o of wins) tabs.get(o).setAttribute('aria-pressed', o.classList.contains('open'));
-  document.body.classList.toggle('sheet', wins.some(o => o.classList.contains('open'))); resize(); if (run) draw(performance.now() / 1000); if (phone.matches) setTimeout(resize, 300);
+  document.body.classList.toggle('sheet', wins.some(o => o.classList.contains('open'))); resize(); draw(performance.now() / 1000); if (phone.matches) setTimeout(resize, 300);
 }
 for (const w of wins) {
   const bar = w.querySelector('.bar'), btn = bar.querySelector('button'), tab = document.createElement('button'); let grab = null;
@@ -190,20 +185,20 @@ addEventListener('resize', () => { resize(); wins.filter(w => w.classList.contai
 
 // ---- start ----
 choose('zing'); resize();
-const wanted = ask.get('run'); await open(RUNS[wanted] ? wanted : Object.keys(RUNS)[0]); progress(1);
-if (ask.has('t')) { skipCalls(+ask.get('t')); fill = null; $('#call').hidden = true; seek(+ask.get('t')); if (ask.has('view')) film(ask.get('view')); }
+const first = ask.has('t') ? Math.max(0, R.findLastIndex(r => r.from <= +ask.get('t'))) : ask.get('run') === 'mingle' ? R.findIndex(r => r.kind === 'mingle') : back;
+run.seek(R[back].from); enter(first); run.joins = {}; progress(1);
+if (ask.has('t')) { seek(+ask.get('t')); if (ask.has('view')) film(ask.get('view')); } else { seek(t); if (first !== back) play(true); else offer(); }
 $('#loading').style.opacity = 0; setTimeout(() => { $('#loading').hidden = true; }, 450);
 
 const AUTO = () => now.step.zing || now.step.ming || now.peer.zing !== 'SOLO' && now.peer.zing !== 'MINGLE' || run.get('operator')[3] > .02 ? 2 : 4;
 let then = performance.now(), pace = 0, slow = 0, frames = 0;
 renderer.setAnimationLoop(ms => {
-  const dt = Math.min(ms - then, 100) / 1000, clock = ms / 1000; then = ms; if (!run) return;
+  const dt = Math.min(ms - then, 100) / 1000, clock = ms / 1000; then = ms;
   if (fill) { const p = about.open ? 0 : (performance.now() - fill.at) / fill.wait; if (about.open) fill.at = performance.now(); $('#callfill').style.transform = `scaleX(${Math.min(1, p)})`; if (p >= 1) $('#callgo').click(); }
   if (playing) {
-    pace += ((speed || AUTO()) - pace) * Math.min(1, dt * 3); const was = t; t = Math.min(run.seconds, t + dt * pace);
+    pace += ((speed || AUTO() * (wanted ? 1.5 : 1)) - pace) * Math.min(1, dt * 3); const was = t; t = Math.min(R[at].to, t + dt * pace);
     if (speaker?.state === 'running') for (const [at, long] of beeps) if (was < at && at <= t) beep(long);
-    const i = calls.findIndex((c, k) => !called.has(k) && t >= c.t); if (i >= 0) { t = calls[i].t; offer(calls[i]); }
-    if (t >= run.seconds) play(false);
+    if (t >= R[at].to) { const next = follow(R, at, wanted, back); back = next.back; enter(next.n); }
   }
   draw(clock);
   if (view === 'free') orbit.update(); else direct(clock, dt);
@@ -213,4 +208,4 @@ renderer.setAnimationLoop(ms => {
   renderer.render(scene, camera);
   slow += dt; if (++frames === 90) { if (slow / 90 > 1 / 32 && ratio > 1 && !ask.has('t')) { ratio = Math.max(1, ratio * .8); renderer.setPixelRatio(ratio); resize(); } frames = slow = 0; }      // too slow for 30 pictures a second: draw fewer pixels
 });
-Object.assign(window, { demo: { get beeps() { return beeps; }, seek, film, choose, scene, camera, get t() { return t; }, get run() { return run; }, info: renderer.info } });
+Object.assign(window, { demo: { get beeps() { return beeps; }, seek, film, choose, scene, camera, get t() { return t; }, get at() { return at; }, enter, run, info: renderer.info } });
