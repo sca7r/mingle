@@ -25,13 +25,16 @@ export class Run {
     this.times = columns.t[0]; this.seconds = this.times[this.times.length - 1]; this.joins = {};
   }
   /** Rounds are played in any order. A robot stands a few centimetres elsewhere at the end of one than at the start of another, so it starts from where it stood
-      and comes back to its recorded way while it drives off, over the first 1.6 m. from, to: [x, y, yaw]. */
-  join(who, from, to) { const turn = Math.atan2(Math.sin(from[2] - to[2]), Math.cos(from[2] - to[2])); this.joins[who] = { x: to[0], y: to[1], dx: from[0] - to[0], dy: from[1] - to[1], turn, far: 0 }; }
+      and comes back to its recorded way while it drives off, over the first 1.6 m. A wrong angle goes earlier, while it turns on the spot:
+      a robot that drives must point where it goes. from, to: [x, y, yaw]. */
+  join(who, from, to) { const turn = Math.atan2(Math.sin(from[2] - to[2]), Math.cos(from[2] - to[2])); this.joins[who] = { x: to[0], y: to[1], dx: from[0] - to[0], dy: from[1] - to[1], yaw: to[2], turn, far: 0, spun: 0 }; }
   /** Position and turn of a robot's body, with that. */
   root(who) {
     const pos = this.get(`${who}.pos`), q = this.quat(`${who}.quat`), j = this.joins[who]; if (!j) return { pos, quat: q };
-    j.far = Math.max(j.far, Math.hypot(pos[0] - j.x, pos[1] - j.y)); const s = Math.min(1, j.far / 1.6), w = 1 - s * s * (3 - 2 * s); if (w <= 0) { delete this.joins[who]; return { pos, quat: q }; }
-    return { pos: [pos[0] + w * j.dx, pos[1] + w * j.dy, pos[2]], quat: times([Math.cos(w * j.turn / 2), 0, 0, Math.sin(w * j.turn / 2)], q) };
+    const left = x => { const s = Math.min(1, x); return 1 - s * s * (3 - 2 * s); }, a = heading(q) - j.yaw;
+    j.far = Math.max(j.far, Math.hypot(pos[0] - j.x, pos[1] - j.y)); j.spun = Math.max(j.spun, Math.abs(Math.atan2(Math.sin(a), Math.cos(a))));
+    const w = left(j.far / 1.6), turn = j.turn * Math.min(w, left(j.spun / (2 * Math.abs(j.turn) + .01))); if (w <= 0) { delete this.joins[who]; return { pos, quat: q }; }
+    return { pos: [pos[0] + w * j.dx, pos[1] + w * j.dy, pos[2]], quat: times([Math.cos(turn / 2), 0, 0, Math.sin(turn / 2)], q) };
   }
   /** Sets the moment every later get() is about. */
   seek(t) {

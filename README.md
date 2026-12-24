@@ -12,16 +12,26 @@ The robots are designed and simulated. They have not been built yet.
 
 ## What the demo shows
 
-The robots work without end and switch between two jobs:
+The robots work without end, on two jobs at the same time:
 
-- **Unload the door:** boxes arrive on a belt. The robots share them out, and each box goes to its own workstation.
-- **Orders for dispatch:** a list comes over the network. The robots fetch those boxes from shelves around the hall and put them on the conveyor to dispatch.
+- **Unload the door:** boxes arrive on a belt. One robot brings them to their workstations.
+- **Orders for dispatch:** a list comes over the network. Meanwhile the other robot fetches those boxes from shelves around the hall and puts them on the conveyor to dispatch.
 
 Press **Mingle** at any time. The robots finish their boxes, meet, lock, and take a 5 kg load over the ramp to dispatch together. Then they part and go on with their work.
 
-Workers walk through the hall. The robots are not told where the workers are and have to see them.
+The page replays runs recorded in the simulator, with the same programs that are meant for the real robots. The button "Behind the scenes" shows what the operator sees, what the cameras recognise, the planned route, and the messages between the programs.
 
-The page replays recorded runs. In those runs both robots found their own way through a simulated hall, with the same programs that are meant for the real ones. Four small windows show what the operator sees, what the cameras recognise, the planned path, and the messages between the programs.
+## Who is steering?
+
+Nobody. The robots work it out themselves:
+
+- **Who takes which box?** They ask each other by radio how long each would need. The faster one goes. No meetings.
+- **Where am I?** They work it out from their cameras, laser scanner, sense of balance and wheels. The simulator knows the exact answer, but it isn't telling.
+- **Which way?** Each robot plans its own route and drives around people and the other robot. Nobody warns them about the people.
+- **Will it hold?** They know the moves for balancing, gripping and locking arms, but physics decides how it ends. They can fall over or drop a box, and then we record again.
+- **And as Mingle?** Zing plans the route for both and Ming follows. No complaints so far.
+
+Only the people, the belt and the list of boxes follow a script. So here it's the humans who do as they are told.
 
 ## System architecture
 
@@ -50,7 +60,7 @@ Map, route and balance come from [Zing's repo](https://github.com/sca7r/Zing#sys
 
 ### Sharing the boxes
 
-Each robot asks its own route planner how long it needs to the belt and sends the other that time. The one that is there first takes the next box. If both are equally fast, a fixed rule decides. When they meet in an aisle, the robot without a box lets the other one pass.
+Each robot asks its own route planner how long it needs to the next box and sends the other that time. The one that is there first takes it, and the other one takes the job after that. If both are equally fast, a fixed rule decides. When they meet in an aisle, the robot without a box lets the other one pass.
 
 ### Finding each other
 
@@ -75,7 +85,7 @@ Each robot measures where it sees the partner's tags and sends that to the partn
 - **Both must agree.** Each robot repeats its status all the time and never asks for a reply. The next step starts only when both report the current one as done. A lost message costs a few milliseconds and can't put the robots in different steps.
 - **The lock is tested before it is trusted.** The robots pull gently against each other. Only if the lock holds do they count as joined.
 - **A failed try is repeated differently.** They back off, and Zing aims 5 mm to another side. The same aim would repeat the same measuring error.
-- **If the radio fails** before the lock is closed, both back away. Once locked, they stay locked and stand still.
+- **If the radio fails** before the lock is closed, both back away. Once locked, they stay locked and stand still. While they work apart, each finishes the box it has and takes no new one until it hears the other again.
 - **Strangers are ignored.** These messages move motors, so each one is signed with a key that both robots share.
 
 [How the lock is built](docs/lock.md) shows the mechanical side.

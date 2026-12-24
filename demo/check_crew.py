@@ -1,8 +1,8 @@
-"""The workers and two stand-in robots through every jobs round of the shift: does anybody block anybody for good?
+"""The workers and two stand-in robots through every round of the shift: does anybody block anybody for good, and do both robots have work all the time?
 
     python3 demo/check_crew.py [seed ...]        about a minute each
 
-Recording takes hours, this does not: the stand-ins follow a planned way at 0.4 m/s, stop for people, and plan again when the way stays blocked. As on the
+Recording takes hours, this does not: the stand-ins follow a planned way at 0.4 m/s, take as long at each place as in a recording (turning and stopping included), stop for people, and plan again when the way stays blocked. As on the
 real map, feet leave a mark where they stood, and it goes only when the robot looks at the floor there from more than 0.6 m away.
 """
 
@@ -11,7 +11,7 @@ import math, os, sys
 os.environ.update(PEOPLE="4", MUJOCO_GL="egl")
 import world, mujoco, numpy as np
 
-W, DT = world.W, 0.02
+W, DT, DETAIL = world.W, 0.02, "DETAIL" in os.environ
 near = lambda p, q: math.hypot(p[0] - q[0], p[1] - q[1])
 stand = lambda s: (s[0] - 1.05 * math.cos(s[2]), s[1] - 1.05 * math.sin(s[2]))  # where a robot picks and places
 
@@ -71,31 +71,44 @@ def shift(seed):
     x, y = W.SURPRISE
     robots = [Robot(b, known + [(x - 0.17, x + 0.17, y - 0.15, y + 0.15)]) for b in world.BASE.values()]
     jobs = [n for n, k in enumerate(world.KIND) if k != "mingle"]
-    longest, closest = 0.0, 9.0
+    longest, closest, stood, idle = 0.0, 9.0, 0.0, []
     for n in jobs:
-        kind, t = world.KIND[n], 0.0
-        other = [world.ROUNDS[i] for i in jobs if world.KIND[i] != kind][world.KIND[:n].count(kind)]
-        crew.round([(b, "put" if kind == "unload" else "take", to) for b, to in other], True)
+        t, ready = 0.0, [None, None]
+        spot, since = [p["at"].copy() for p in crew.P], [0.0] * len(crew.P)
+        crew.round(world.chores(n), True)
         for k, (r, (_, to)) in enumerate(zip(robots, world.ROUNDS[n])):
-            legs = [(W.BELT, 25), (W.STATIONS.get(to), 30)] if kind == "unload" else [(W.SHELVES.get(to), 28), (W.OUT, 33)]  # fmt: skip
+            legs = [(W.BELT, 48), (W.STATIONS.get(to), 43)] if to in W.STATIONS else [(W.SHELVES.get(to), 44), (W.OUT, 43)]  # fmt: skip
             r.todo = [(np.array(stand(s)), work) for s, work in legs] + [(np.array(r.base), 0.1)]
-            r.rest = 1 + 30 * k * (kind == "unload")
+            r.rest = 1.5
         while not crew.done() or any(r.todo or r.way is not None for r in robots):
-            crew.homing |= not crew.busy() and not any(r.todo for r in robots)
+            crew.homing |= not crew.busy() and all(
+                len(r.todo) + (r.way is not None) < 2 for r in robots
+            )  # both boxes are being put down
             people = [p["at"].copy() for p in crew.P]
             crew.walk(DT, [r.at for r in robots])
             [r.step(people) for r in robots]
             closest = min([closest] + [near(p, q) for i, p in enumerate(people) for q in people[:i]])
             t += DT
+            for i, p in enumerate(crew.P):
+                if near(p["at"], spot[i]) > 1:
+                    spot[i], since[i] = p["at"].copy(), t
+                stood = max(stood, t - since[i])
+            ready = [q or (t if not r.todo and r.way is None else None) for q, r in zip(ready, robots)]
             where = [(p["at"].round(1).tolist(), p["site"], p["job"]) for p in crew.P]
             assert t < 300, (
                 f"seed {seed}: round {n + 1} does not end: workers {where}, robots {[r.at.round(1).tolist() for r in robots]}"
             )
         longest = max(longest, t)
+        idle.append([t - q for q in ready])
+        if DETAIL:
+            print(
+                f"  round {n + 1}: {world.ROUNDS[n]} ready after {ready[0]:.0f} and {ready[1]:.0f} s, everybody after {t:.0f} s"
+            )
     worst = max(r.worst for r in robots)
-    assert worst < 20 and closest > 0.35, (seed, worst, closest)
+    share = np.mean(idle, 0)
+    assert worst < 20 and closest > 0.35 and stood < 75, (seed, worst, closest, stood)
     print(
-        f"seed {seed}: {len(jobs)} rounds, the longest {longest:.0f} s; a robot stood still for {worst:.0f} s at most; workers never closer than {closest:.2f} m"
+        f"seed {seed}: {len(jobs)} rounds, the longest {longest:.0f} s; a robot stood still for {worst:.0f} s at most; workers never closer than {closest:.2f} m and never more than {stood:.0f} s in one spot; without work {share[0]:.0f} and {share[1]:.0f} s per round"
     )
 
 

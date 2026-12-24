@@ -25,7 +25,7 @@ renderer.domElement.addEventListener('webglcontextrestored', surround);      // 
 const camera = new THREE.PerspectiveCamera(36, 1, .05, 80); camera.up.set(0, 0, 1);
 scene.add(new THREE.HemisphereLight('#f3f8ff', '#b9ae9f', .55));
 const sun = new THREE.DirectionalLight('#fff1dc', 2.7); sun.castShadow = true; sun.shadow.mapSize.set(small ? 1024 : 2048, small ? 1024 : 2048); sun.shadow.bias = -.0005; sun.shadow.normalBias = .012; sun.shadow.radius = 4; scene.add(sun, sun.target);
-const orbit = new OrbitControls(camera, renderer.domElement); orbit.enableDamping = true; orbit.dampingFactor = .09; orbit.minDistance = .7; orbit.maxDistance = 19; orbit.maxPolarAngle = Math.PI * .49; orbit.zoomSpeed = .8;
+const orbit = new OrbitControls(camera, renderer.domElement); orbit.enableDamping = true; orbit.dampingFactor = .09; orbit.minDistance = .7; orbit.maxDistance = 19; orbit.maxPolarAngle = Math.PI * .49; orbit.zoomSpeed = .8; orbit.enablePan = false;
 
 // ---- load ----
 await document.fonts.load('600 20px Barlow').catch(() => {});
@@ -38,12 +38,10 @@ const lines = { zing: new PathLine(scene, COLOR.zing), ming: new PathLine(scene,
 const operator = new Person(scene, 3), crowd = [0, 1, 2, 4, 5].map(k => new Person(scene, k));
 progress(.7);
 
-// ---- the shift: one long recording, cut into rounds. The page plays unloading and orders in a circle, and Mingle after the round in which somebody asks for it ----
-const KIND = { fetches: 'drive', returns: 'drive', carries: 'carry', picks: 'hand', places: 'hand', waits: 'wait', 'to the meeting point': 'drive', joined: 'joined', 'joined drive': 'joined', parting: 'joined' };
-const TASK = { unload: 'Unload the door', orders: 'Orders for dispatch', mingle: 'Mingle' };
+// ---- the shift: one long recording, cut into rounds. In a round one robot unloads the door while the other one brings an order to dispatch; the page plays them in a circle, and Mingle after the round in which somebody asks for it ----
 const run = new Run(SHIFT, info, unpack(info.columns, await gunzip(motion))), R = info.rounds, moving = things(scene, S, run); windows.use(run);
 crowd.forEach((p, k) => { p.root.visible = k < info.people; });
-let t = 0, playing = false, speed = 0, view = 'follow', chosen = 'zing', at = 0, wanted = false, back = R.findIndex(r => r.kind !== 'mingle'), held = null;
+let t = 0, playing = false, view = 'zing', chosen = 'zing', at = 0, wanted = false, back = R.findIndex(r => r.kind !== 'mingle'), held = null;
 let fill = null, walked = [], cut = true;                                // fill: the command the page is waiting for
 const now = { step: {}, peer: {}, led: {}, plan: {}, joined: false }, isBox = b => b.startsWith('parcel');
 
@@ -53,25 +51,21 @@ function enter(n) {
   const from = ROBOTS.map(where), boxes = held ?? Object.fromEntries(info.things.filter(isBox).map(b => [b, [run.get(`${b}.pos`), run.quat(`${b}.quat`)]]));
   at = n; now.round = R[n]; t = R[n].from; run.joins = {}; run.seek(t); ROBOTS.forEach((w, k) => run.join(w, from[k], where(w)));
   held = R[n].kind === 'mingle' ? boxes : null; if (held) wanted = false;
-  walked = []; lanes(); label();
+  walked = []; label();
 }
 function label() {
-  const r = R[at], mingling = r.kind === 'mingle', b = $('#mingle'); $('#taskname').textContent = TASK[r.kind]; $('#tasknote').textContent = mingling ? '5 kg' : `boxes ${r.boxes.join(' and ')}`;
+  const r = R[at], mingling = r.kind === 'mingle', b = $('#mingle'); 
   b.textContent = mingling ? 'Mingling' : wanted ? 'Mingle is next' : 'Mingle'; b.disabled = mingling; b.setAttribute('aria-pressed', wanted); b.title = wanted ? 'They finish these boxes first. Press again to cancel.' : 'Call both robots for a 5 kg load';
-  $('#time').min = r.from; $('#time').max = r.to;
+  const all = R.filter(q => q.kind === r.kind); $('#time').min = all[0].from; $('#time').max = all.at(-1).to;      // the whole shift, or Mingle
 }
 $('#mingle').onclick = () => { wanted = !wanted; if (fill) $('#callgo').click(); label(); if (wanted && !playing) play(true); };
-function lanes() {
-  for (const w of ROBOTS) {
-    const { from, to } = R[at], long = to - from, L = info.log.filter(e => e.who === NAME[w] && e.state && e.t >= from && e.t < to), el = $(`#lane-${w}`); el.replaceChildren();
-    L.forEach((e, i) => { const k = KIND[e.state]; if (!k) return; const end = L[i + 1]?.t ?? to, s = document.createElement('i'); s.className = k; s.style.left = `${100 * (e.t - from) / long}%`; s.style.width = `${100 * (end - e.t) / long}%`; el.append(s); });
-  }
-}
-function seek(x) { t = Math.min(R[at].to, Math.max(R[at].from, x)); cut = true; nextLook = 0; draw(performance.now() / 1000); }
+function seek(x) {
+  const kind = R[at].kind, n = Math.max(R.findIndex(r => r.kind === kind), R.findLastIndex(r => r.kind === kind && r.from <= x)); if (n !== at) { at = n; now.round = R[n]; run.joins = {}; walked = []; label(); }
+  t = Math.min(R[at].to, Math.max(R[at].from, x)); cut = true; nextLook = 0; draw(performance.now() / 1000); }
 function play(on) { playing = on; $('#play').textContent = on ? '❚❚' : '▶'; $('#play').setAttribute('aria-label', on ? 'Pause' : 'Play'); if (on) { fill = null; $('#call').hidden = true; } }
 
 // the visitor is the operator: the shift starts with the command, and by itself after a while
-function offer() { play(false); $('#call').hidden = false; $('#callname').textContent = 'Empty the delivery'; $('#calltext').textContent = `You are the operator. ${R.filter(r => r.kind === 'unload').flatMap(r => r.boxes).length} boxes have arrived at the door. For a heavy load, press Mingle at any time.`; fill = { at: performance.now(), wait: 9000 }; }
+function offer() { play(false); $('#call').hidden = false; $('#callname').textContent = 'Start work'; const door = info.boxes.filter(([, to]) => to in S.stations).length; $('#calltext').textContent = `You are the operator. ${door} boxes have arrived at the door, and ${info.boxes.length - door} on the shelves are ordered. For a heavy load, press Mingle at any time.${phone.matches ? '' : ' Drag to look around, W A S D or the arrow keys to walk.'}`; fill = { at: performance.now(), wait: 9000 }; }
 $('#callgo').onclick = () => { if (fill) play(true); };
 
 // ---- drawing one moment ----
@@ -96,12 +90,12 @@ function draw(clock) {
   if (moving.carriage && carry > .5) { moving.carriage.updateMatrixWorld(); const c = moving.carriage, l = c.worldToLocal(V(ox, oy, c.position.z)), g = Math.sign(l.y) || 1; hands = [1, -1].map((s, k) => c.localToWorld(hand[k].set(g * s * .2, g * .15, .01))); }
   walk(operator, 'op', ox, oy, oa, { lean, hands, tablet: carry <= .5 && lean < .1 });
   // words
-  const open_ = id => $(`#w-${id}`).classList.contains('open'); windows.draw(t, chosen, now, open_);
+  const open_ = id => document.body.classList.contains('sheet') && $(`#w-${id}`).classList.contains('open'); windows.draw(t, chosen, now, open_);
   for (const w of ROBOTS) {
     const e = I.log[lastOf(NAME[w])], el = $(`.robot[data-who="${w}"]`), text = e && (DOCKING[e.dock] ?? e.text), say = e ? `${text[0].toUpperCase()}${text.slice(1)}` : 'Switched on'; put(`${w}say`, el.querySelector('.text'), say);
     const l = el.querySelector('.light'), safe = now.led[w] === 'green'; put(`${w}led`, l, safe ? 'Safe to approach' : 'Keep clear'); l.title = l.textContent; l.classList.toggle('safe', safe);
   }
-  const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`; const { from, to } = R[at]; put('clock', $('#clock'), `${mm(t - from)} / ${mm(to - from)}`); $('#time').value = t; $('#head').style.left = `${100 * (t - from) / (to - from)}%`;
+  $('#time').value = t;
 }
 const put = (k, el, v) => { if (text[k] !== v) { text[k] = v; el.textContent = v; } };
 const DOCKING = { PAIR: 'greets the other robot', MEET: 'looks for the other robot', ALIGN: 'lines up', INSERT: 'brings the arms together', SQUEEZE: 'closes the lock', TUG: 'pulls to test the lock', MINGLE: 'locked', RELEASE: 'opens the lock', SOLO: 'free again', BACKOFF: 'backs off and tries again' };
@@ -121,19 +115,21 @@ function beep(seconds) {
 $('#sound').onclick = () => { const on = $('#sound').getAttribute('aria-pressed') !== 'true'; $('#sound').setAttribute('aria-pressed', on); speaker ??= new AudioContext(); if (on) { speaker.resume(); beep(.14); } else speaker.suspend(); };
 
 // ---- the film: where to look, from where ----
-const target = V(6, 4.5, .4), eye = V(-1, -6, 9), want = { target: V(), eye: V() }, ray = new THREE.Ray(), hitAt = V(); let angle = -1.1, height = .7, nextLook = 0, hero = 'zing', since = 0;
-function interest(w) { const s = now.step[w], v = Math.abs(run.get('vel')[w === 'zing' ? 0 : 2]); return (s ? 4 : 0) + (info.log[lastOf(NAME[w])]?.state === 'carries' ? 2 : 0) + (v > .05 ? 1.5 : 0); }
+const target = V(6, 4.5, .4), eye = V(-1, -6, 9), want = { target: V(), eye: V() }, ray = new THREE.Ray(), hitAt = V(); let angle = -1.1, height = .7, nextLook = 0;
 const box = ({ root: { position: q } }) => new THREE.Box3(V(q.x - .3, q.y - .3, 0), V(q.x + .3, q.y + .3, 1.85)), standing = () => [operator, ...crowd].filter(p => p.root.visible).map(box);
 function blocked(from, to, things) { ray.origin.copy(to); ray.direction.copy(from).sub(to); const far = ray.direction.length(); ray.direction.normalize(); let n = 0; for (const b of things) { const p = ray.intersectBox(b, hitAt); if (p && p.distanceTo(to) < far) n++; } return n; }
 function crowded(p, things) { let n = 0; for (const b of things) if (b.distanceToPoint(p) < .9) n++; return n; }      // a shelf right in front of the lens
+/** Puts want.target on the robot (or on both, when they are together) and returns the robot. */
+function aim() {
+  const r = robots[view], focus = want.target; aim.both = now.joined || robots.zing.at.distanceTo(robots.ming.at) < 1.7 && now.peer.zing !== 'SOLO';
+  if (aim.both) focus.copy(robots.zing.at).add(robots.ming.at).multiplyScalar(.5); else focus.copy(r.at); focus.z = .38 + floor(focus.x, focus.y); return r;
+}
 function direct(clock, dt) {
   const [x0, x1, y0, y1] = S.size, tall = camera.aspect < 1; let dist; const focus = want.target;
   if (view === 'hall') { focus.set((x0 + x1) / 2, (y0 + y1) / 2 - (tall ? 0 : .5), 0); dist = tall ? 19 : 14.5; angle = turnTo(angle, tall ? 0 : -Math.PI / 2, dt); height = ease(height, tall ? 1.12 : .86, dt, 1.4); }
   else {
-    if (view === 'follow' && !now.joined && clock - since > 5) { const other = hero === 'zing' ? 'ming' : 'zing'; if (interest(other) > interest(hero) + .5) { hero = other; since = clock; nextLook = 0; cut = robots.zing.at.distanceTo(robots.ming.at) > 3; } }
-    const w = view === 'follow' ? hero : view, meet = robots.zing.at.distanceTo(robots.ming.at) < 1.7 && now.peer.zing !== 'SOLO', r = robots[w];
-    if (now.joined || meet) focus.copy(robots.zing.at).add(robots.ming.at).multiplyScalar(.5); else focus.copy(r.at); focus.z = .38 + floor(focus.x, focus.y);
-    dist = (now.joined || meet ? 4.2 : now.step[w] ? 3.1 : 4.6) * (tall ? 1.32 : 1);
+    const r = aim();
+    dist = (aim.both ? 4.2 : now.step[view] ? 3.1 : 4.6) * (tall ? 1.32 : 1);
     if (clock > nextLook) {                                                // the best of 48 places to stand: nothing and nobody in between, close to where the camera is, rather from the front
       nextLook = clock + .8; let best = 1e9; const e = V(), front = V(), feet = focus.clone().setZ(focus.z - .28), things = [...house.boxes, ...standing()];
       for (let i = 0; i < 16; i++) for (const h of [.38, .62, .95]) { const a = i / 16 * 2 * Math.PI; e.set(Math.cos(a) * Math.cos(h), Math.sin(a) * Math.cos(h), Math.sin(h)).multiplyScalar(dist).add(focus); const n = blocked(e, focus, things) + .5 * blocked(e, feet, things) + .4 * blocked(e, front.set(focus.x + .9 * Math.cos(a), focus.y + .9 * Math.sin(a), feet.z), things) + .4 * crowded(e, things), away = Math.abs(Math.atan2(Math.sin(a - angle), Math.cos(a - angle))), side = Math.cos(a - r.yaw - .7), out = e.x < x0 || e.x > x1 || e.y < y0 || e.y > y1 ? .25 : 0, cost = 5 * n + away * .55 - side * .45 + Math.abs(h - .5) * 1.3 + out; if (cost < best) { best = cost; direct.a = a; direct.h = h; } }
@@ -144,50 +140,65 @@ function direct(clock, dt) {
   const k = cut ? 1 : 1 - Math.exp(-dt * 3.2); cut = false; target.lerp(want.target, k); eye.lerp(want.eye, k); camera.position.copy(eye); orbit.target.copy(target); camera.lookAt(target);
 }
 const ease = (a, b, dt, rate) => cut ? b : a + (b - a) * (1 - Math.exp(-dt * rate)), turnTo = (a, b, dt) => cut ? b : a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * (1 - Math.exp(-dt * 1.3));
-function film(v) { view = v; nextLook = 0; all('#views button').forEach(b => b.classList.toggle('on', b.dataset.view === v)); if (v !== 'free') { eye.copy(camera.position); target.copy(orbit.target); } orbit.enabled = true; }
-orbit.addEventListener('start', () => { if (view !== 'free') film('free'); });
+/** v: zing, ming, hall, or free: the visitor moves the camera. */
+function film(v) {
+  view = v; nextLook = 0; if (robots[v]) chosen = v; all('.robot').forEach(b => b.setAttribute('aria-pressed', b.dataset.who === v)); if (v !== 'free') { eye.copy(camera.position); target.copy(orbit.target); } mine = null; orbit.enablePan = !robots[v];
+}
+
+// the visitor turns or zooms while the camera follows: it stays with the robot and keeps this angle to it, also when the robot turns. Something in between: it rises until the robot is in sight
+let mine = null;                                                          // yaw: the robot's heading so far, lift: how much higher (rad) than the visitor put it, goal: how much is needed
+const round = (at, d, a, h) => V(d * Math.cos(a) * Math.cos(h), d * Math.sin(a) * Math.cos(h), d * Math.sin(h)).add(at);
+const polar = () => { const o = camera.position.clone().sub(orbit.target), d = o.length(); return [d, Math.atan2(o.y, o.x), Math.asin(o.z / d)]; };
+function stay(clock, dt) {
+  const r = aim(), turn = Math.atan2(Math.sin(r.yaw - mine.yaw), Math.cos(r.yaw - mine.yaw)) * (cut ? 1 : 1 - Math.exp(-dt * 2)), at = orbit.target; let [d, a, h] = polar(); mine.yaw += turn;
+  at.lerp(want.target, cut ? 1 : 1 - Math.exp(-dt * 7)); camera.position.copy(round(at, d, a + turn, h - mine.lift)); orbit.update(); [d, a, h] = polar();
+  if (clock > nextLook) { nextLook = clock + .25; mine.goal = ([0, .2, .4, .6, .8, 1].find(q => h + q < 1.45 && !blocked(round(at, d, a, h + q), at, house.boxes)) ?? 0); }
+  mine.lift = ease(mine.lift, mine.goal, dt, 2.5); cut = false; camera.position.copy(round(at, d, a, Math.min(1.5, h + mine.lift))); camera.lookAt(at);
+}
+orbit.addEventListener('start', () => { if (view === 'hall') film('free'); else if (view !== 'free') mine ??= { yaw: robots[view].yaw, lift: 0, goal: 0 }; });
+
+// W A S D or the arrow keys: walk through the hall
+const WAYS = { KeyW: [1, 0], ArrowUp: [1, 0], KeyS: [-1, 0], ArrowDown: [-1, 0], KeyA: [0, 1], ArrowLeft: [0, 1], KeyD: [0, -1], ArrowRight: [0, -1] }, pressed = new Set(), stride = V();
+addEventListener('keyup', e => pressed.delete(e.code)); addEventListener('blur', () => pressed.clear());
+function walkAbout(dt) {
+  const ahead = orbit.target.clone().sub(camera.position).setZ(0).normalize(), go = V(), [x0, x1, y0, y1] = S.size, at = orbit.target;
+  for (const k of pressed) { const [f, l] = WAYS[k]; go.x += f * ahead.x - l * ahead.y; go.y += f * ahead.y + l * ahead.x; }
+  if (go.lengthSq() > .01) go.normalize().multiplyScalar(1.6 + .35 * camera.position.z);      // from high up everything looks slower
+  stride.lerp(go, 1 - Math.exp(-dt * 9)); const x = Math.min(x1, Math.max(x0, at.x + stride.x * dt)) - at.x, y = Math.min(y1, Math.max(y0, at.y + stride.y * dt)) - at.y;
+  at.x += x; at.y += y; camera.position.x += x; camera.position.y += y; orbit.update();
+}
 
 // ---- controls ----
-all('#views button').forEach(b => { b.onclick = () => film(b.dataset.view); });
-$('#pace').onclick = () => { speed = { 0: 1, 1: 4, 4: 0 }[speed]; $('#pace').textContent = speed ? `${speed}×` : 'Auto'; };
-const choose = w => { chosen = w; all('.robot').forEach(b => b.setAttribute('aria-pressed', b.dataset.who === w)); draw(performance.now() / 1000); };
-all('.robot').forEach(b => { b.onclick = () => { choose(b.dataset.who); if (view !== 'hall') film(b.dataset.who); }; });
+all('.robot').forEach(b => { b.onclick = () => { film(b.dataset.who); draw(performance.now() / 1000); }; });
 $('#play').onclick = () => { if (fill) $('#callgo').click(); else play(!playing); };
 $('#time').oninput = e => { fill = null; $('#call').hidden = true; seek(+e.target.value); if (!playing) play(true); };
 const about = $('#about'); $('#info').onclick = () => about.showModal(); $('#close').onclick = () => about.close(); about.onclick = e => { if (e.target === about) about.close(); };
-addEventListener('keydown', e => { if (about.open || /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.key === ' ') return; if (e.key === ' ') { e.preventDefault(); $('#play').click(); } if (/^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); seek(t + (e.key === 'ArrowLeft' ? -5 : 5)); } });
+addEventListener('keydown', e => { if (about.open || /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.key === ' ') return; if (e.key === ' ') { e.preventDefault(); $('#play').click(); } if (e.target.id === 'time' && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); seek(t + (e.key === 'ArrowLeft' ? -5 : 5)); }
+  else if (WAYS[e.code] && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); pressed.add(e.code); if (view !== 'free') film('free'); } });
+$('#time').onpointerup = e => e.target.blur();                            // afterwards the arrow keys walk again
 
-// ---- windows: a button opens one and minimises the last; a window dragged away stays. On a phone they fill the sheet ----
-const wins = all('.win'), shorts = { operator: 'Operator', slam: 'SLAM', path: 'Path', ros: 'ROS 2' }, tabs = new Map();
-const place = (w, x, y) => { w.classList.add('moved'); w.style.left = `${Math.max(0, Math.min(x, innerWidth - w.offsetWidth))}px`; w.style.top = `${Math.max(0, Math.min(y, innerHeight - 40))}px`; };
-const home = w => { w.classList.remove('moved'); w.style.left = w.style.top = ''; };
-function show(w, on) {
-  for (const o of wins) if (o === w ? !on : on && (phone.matches || !o.classList.contains('moved'))) { o.classList.remove('open'); home(o); }
-  if (on) w.classList.add('open');
-  for (const o of wins) tabs.get(o).setAttribute('aria-pressed', o.classList.contains('open'));
-  document.body.classList.toggle('sheet', wins.some(o => o.classList.contains('open'))); resize(); draw(performance.now() / 1000); if (phone.matches) setTimeout(resize, 300);
+// ---- behind the scenes: one panel with four pages. On a phone it is a sheet at the bottom ----
+const pages = all('.win');
+function inside(on, page = pages.find(w => w.classList.contains('open')) ?? pages[0]) {
+  pages.forEach((w, i) => { w.classList.toggle('open', w === page); $('#tabs').children[i].classList.toggle('on', w === page); $('#tabs').children[i].setAttribute('aria-pressed', w === page); });
+  document.body.classList.toggle('sheet', on); $('#inside').setAttribute('aria-expanded', on); resize(); draw(performance.now() / 1000); if (phone.matches) setTimeout(resize, 300);
 }
-for (const w of wins) {
-  const bar = w.querySelector('.bar'), btn = bar.querySelector('button'), tab = document.createElement('button'); let grab = null;
-  tab.textContent = shorts[w.id.slice(2)]; tab.setAttribute('aria-pressed', 'false'); tab.onclick = () => show(w, !w.classList.contains('open')); tabs.set(w, tab); $('#tabs').append(tab); btn.onclick = () => { show(w, false); tab.focus(); };
-  bar.onpointerdown = e => { if (e.button || e.target === btn) return; const r = w.getBoundingClientRect(); grab = { x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top }; bar.setPointerCapture(e.pointerId); wins.forEach(o => o.classList.toggle('front', o === w)); };
-  bar.onpointermove = e => { if (grab && (grab.on ||= Math.hypot(e.clientX - grab.x, e.clientY - grab.y) > 4)) place(w, e.clientX - grab.dx, e.clientY - grab.dy); };
-  bar.onpointerup = bar.onpointercancel = () => { grab = null; }; bar.ondblclick = e => { if (e.target !== btn) { home(w); show(w, true); } };
-}
+for (const w of pages) { const tab = document.createElement('button'); tab.textContent = w.dataset.tab; tab.onclick = () => inside(true, w); $('#tabs').append(tab); }
+$('#inside').onclick = () => { inside(true); $('#fold').focus({ focusVisible: false }); }; $('#fold').onclick = () => { inside(false); $('#inside').focus(); };
 
 function resize() {
   const w = innerWidth, h = innerHeight; if (w !== resize.w || h !== resize.h) renderer.setSize(resize.w = w, resize.h = h); camera.aspect = w / h;      // setting the size wipes the picture, so only when it changed
   if (phone.matches) { const cover = innerHeight - $('#player').getBoundingClientRect().top, top = $('#now').getBoundingClientRect().bottom, free = h - cover - top; camera.fov = 40; camera.setViewOffset(w, h, 0, (cover - top) / 2, w, h); resize.free = free; }
-  else { camera.fov = 36; camera.setViewOffset(w, h, wins.some(o => o.classList.contains('open') && !o.classList.contains('moved')) ? 182 : 0, 40, w, h); }
+  else { camera.fov = 36; camera.setViewOffset(w, h, document.body.classList.contains('sheet') ? 182 : 0, 40, w, h); }
   camera.updateProjectionMatrix();
 }
-addEventListener('resize', () => { resize(); wins.filter(w => w.classList.contains('moved')).forEach(w => place(w, w.offsetLeft, w.offsetTop)); });
+addEventListener('resize', resize);
 
 // ---- start ----
-choose('zing'); resize();
+film('zing'); resize();
 const first = ask.has('t') ? Math.max(0, R.findLastIndex(r => r.from <= +ask.get('t'))) : ask.get('run') === 'mingle' ? R.findIndex(r => r.kind === 'mingle') : back;
 run.seek(R[back].from); enter(first); run.joins = {}; progress(1);
-if (ask.has('t')) { seek(+ask.get('t')); if (ask.has('view')) film(ask.get('view')); } else { seek(t); if (first !== back) play(true); else offer(); }
+if (ask.has('t')) { seek(+ask.get('t')); if (ask.get('view') === 'hall') film('hall'); } else { seek(t); if (first !== back) play(true); else offer(); }
 $('#loading').style.opacity = 0; setTimeout(() => { $('#loading').hidden = true; }, 450);
 
 const AUTO = () => now.step.zing || now.step.ming || now.peer.zing !== 'SOLO' && now.peer.zing !== 'MINGLE' || run.get('operator')[3] > .02 ? 2 : 4;
@@ -196,16 +207,16 @@ renderer.setAnimationLoop(ms => {
   const dt = Math.min(ms - then, 100) / 1000, clock = ms / 1000; then = ms;
   if (fill) { const p = about.open ? 0 : (performance.now() - fill.at) / fill.wait; if (about.open) fill.at = performance.now(); $('#callfill').style.transform = `scaleX(${Math.min(1, p)})`; if (p >= 1) $('#callgo').click(); }
   if (playing) {
-    pace += ((speed || AUTO() * (wanted ? 1.5 : 1)) - pace) * Math.min(1, dt * 3); const was = t; t = Math.min(R[at].to, t + dt * pace);
+    pace += (AUTO() * (wanted ? 1.5 : 1) - pace) * Math.min(1, dt * 3); const was = t; t = Math.min(R[at].to, t + dt * pace);
     if (speaker?.state === 'running') for (const [at, long] of beeps) if (was < at && at <= t) beep(long);
     if (t >= R[at].to) { const next = follow(R, at, wanted, back); back = next.back; enter(next.n); }
   }
   draw(clock);
-  if (view === 'free') orbit.update(); else direct(clock, dt);
+  if (view === 'free') walkAbout(dt); else if (mine) stay(clock, dt); else direct(clock, dt);
   const close = view !== 'free' && view !== 'hall', feet = want.target.clone().setZ(want.target.z - .28);
   for (const p of crowd) if (p.root.visible) { const b = [box(p)]; p.fade(close && (blocked(camera.position, want.target, b) || blocked(camera.position, feet, b) || b[0].distanceToPoint(camera.position) < 1), dt); }
   const f = orbit.target; sun.target.position.set(f.x, f.y, 0); sun.position.set(f.x - 3.2, f.y - 4.4, 9); const wide = view === 'hall' ? 10 : Math.min(10, 2.6 + camera.position.distanceTo(f) * .75), sc = sun.shadow.camera; if (Math.abs(sc.right - wide) > .4) { sc.left = sc.bottom = -wide; sc.right = sc.top = wide; sc.near = 1; sc.far = 24; sc.updateProjectionMatrix(); }
   renderer.render(scene, camera);
   slow += dt; if (++frames === 90) { if (slow / 90 > 1 / 32 && ratio > 1 && !ask.has('t')) { ratio = Math.max(1, ratio * .8); renderer.setPixelRatio(ratio); resize(); } frames = slow = 0; }      // too slow for 30 pictures a second: draw fewer pixels
 });
-Object.assign(window, { demo: { get beeps() { return beeps; }, seek, film, choose, scene, camera, get t() { return t; }, get at() { return at; }, enter, run, info: renderer.info } });
+Object.assign(window, { demo: { get beeps() { return beeps; }, seek, film, scene, camera, get t() { return t; }, get at() { return at; }, get view() { return mine ? `${view}, own angle` : view; }, orbit, robots, enter, run, info: renderer.info } });

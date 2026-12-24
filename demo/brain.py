@@ -20,7 +20,7 @@ ME = sys.argv[1]
 OTHER = {"zing": "ming", "ming": "zing"}[ME]
 AWAY = 1.05  # m from the axle to the middle of a stand, where picking starts
 QUEUE = (2.4, 5.4, math.pi / 2)  # where to wait while the other one is at the belt
-OUT_QUEUE = (2.6, 3.2, -2.45)  # and at dispatch
+OUT_QUEUE = (2.6, 3.2, -2.45)  # and while it is at dispatch
 BASE = {"zing": (1.3, 5.3, 1.4), "ming": (1.3, 4.0, 1.4)}  # every round starts and ends here
 OUT, BACK = (
     (6.0, 6.8, 0.0),
@@ -54,7 +54,7 @@ class Brain:
         n.create_subscription(String, "/radio_in", self.hear, 10)
         n.create_subscription(String, "/body", lambda m: setattr(self, "body", json.loads(m.data)), 5)
         n.create_timer(0.2, self.beat)
-        self.gave = None
+        self.gave, self.heard = None, -1e9
         ease = c.ease
         c.ease = lambda x, y: self.creep() if self.gives_way() else ease(x, y)
 
@@ -66,7 +66,7 @@ class Brain:
         p = self.c.where()
         if p:
             self.state.update(x=round(p[0], 2), y=round(p[1], 2), yaw=round(p[2], 2))
-        self.out.publish(String(data=json.dumps(self.state)))
+        self.out.publish(String(data=json.dumps({**self.state, "taken": sorted(self.done)})))
 
     def gives_way(self):
         """Both robots driving and closer than 1.5 m: the one that has the other ahead lets it go. Head-on, the one without a box waits, and with equal loads Ming."""
@@ -103,9 +103,9 @@ class Brain:
         if m["who"] == "operator":
             self.order = m
         elif m["who"] == OTHER:
-            self.other = m
-            if m.get("box"):
-                self.done.add(m["box"])
+            self.other, self.heard = m, self.now()
+            self.done |= {m["box"]} if m.get("box") else set()
+            self.done |= set(m.get("taken", ()))  # also what it took while the radio was down
 
     def until(self, cond, limit=600):
         """Waits in simulated time, so a slow computer changes nothing."""
@@ -166,6 +166,10 @@ class Brain:
         if self.body["result"] != "done":
             sys.exit(f"{job}: {self.body['result']}")
 
+    def silent(self):
+        """No word from the other robot for 2 s (it speaks five times a second): nobody knows which box it takes."""
+        return self.now() - self.heard > 2
+
     def free(self):
         return self.other.get("state") in ("free", "starting", None)
 
@@ -179,6 +183,10 @@ class Brain:
             eta = self.way(*self.ahead(self.source(b))[:2]) / SPEED
             self.say("free, looks at the list", "free", bid=b, eta=round(eta, 1))
             self.pause(1.5)
+            if self.silent():  # a box in the hand is brought to its place, but no new one is fetched
+                self.say(f"waits: no word from {OTHER.title()}", "waits")
+                self.until(lambda: not self.silent(), 1e9)
+                continue
             if b in self.done:
                 continue
             o = self.other
@@ -189,7 +197,7 @@ class Brain:
             return b
 
     def source(self, b):
-        return W.BELT if self.order["cmd"] == "unload" else W.SHELVES[self.order["list"][b]]
+        return W.SHELVES.get(self.order["list"][b], W.BELT)
 
     def ahead(self, spot):
         """Where the robot stands in front of a belt, shelf or workstation before it picks or places."""
@@ -198,9 +206,8 @@ class Brain:
 
     def belt_free(self):
         o = self.other
-        return (
-            o.get("state") not in ("fetches", "picks") and math.dist((o.get("x", 99), o.get("y", 99)), W.BELT[:2]) > 1.9
-        )
+        goes = o.get("state") in ("fetches", "picks") and o.get("to") in W.STATIONS
+        return not goes and math.dist((o.get("x", 99), o.get("y", 99)), W.BELT[:2]) > 1.9
 
     def out_free(self):
         """Dispatch: free unless the other one is there or has said that it goes there now."""
@@ -208,47 +215,45 @@ class Brain:
         far = math.dist((o.get("x", 99), o.get("y", 99)), W.OUT[:2])
         return far > 1.9 and not o.get("claim")
 
-    def unload(self):
-        """From the belt to the workstations."""
+    def work(self):
+        """One box after the other, until the list is empty."""
         while (b := self.take()) is not None:
             to = self.order["list"][b]
-            self.say(f"takes box {b} for workstation {to}", "fetches" if self.belt_free() else "waits", box=b, to=to)
-            if not self.belt_free():
-                self.say(f"waits: {OTHER.title()} is at the belt", "waits", box=b, to=to)
-                self.go(*QUEUE)
-                self.until(self.belt_free)
-            self.say(f"drives to the belt for box {b}", "fetches", box=b, to=to)
-            self.go(*self.ahead(W.BELT))
-            self.until(lambda: self.body.get("belt") == b, 60)
-            self.say(f"picks up box {b}", "picks", box=b, to=to)
-            self.do("pick belt")
-            self.say(f"carries box {b} to workstation {to}", "carries", box=b, to=to)
-            self.go(*self.ahead(W.STATIONS[to]))
-            self.say(f"puts box {b} down at {to}", "places", box=b, to=to)
-            self.do(f"place {to}")
-            self.say(f"box {b} delivered to {to}", "delivered", box=b, to=to)
+            (self.unload if to in W.STATIONS else self.send)(b, to)
             self.pause(1)
 
-    def orders(self):
-        """From the shelves to dispatch."""
-        while (b := self.take()) is not None:
-            at = self.order["list"][b]
-            self.say(f"fetches box {b} from shelf {at}", "fetches", box=b, to=at)
-            self.go(*self.ahead(W.SHELVES[at]))
-            self.say(f"picks up box {b}", "picks", box=b, to=at)
-            self.do(f"pick {at}")
-            self.say(f"carries box {b} to dispatch", "carries", box=b, to=at)
+    def unload(self, b, to):
+        """From the belt to a workstation."""
+        if not self.belt_free():
+            self.say(f"waits: {OTHER.title()} is at the belt", "waits", box=b, to=to)
+            self.go(*QUEUE)
+            self.until(self.belt_free)
+        self.say(f"fetches box {b} from the belt", "fetches", box=b, to=to)
+        self.go(*self.ahead(W.BELT))
+        self.until(lambda: self.body.get("belt") == b, 60)
+        self.say(f"picks up box {b}", "picks", box=b, to=to)
+        self.do("pick belt")
+        self.say(f"carries box {b} to workstation {to}", "carries", box=b, to=to)
+        self.go(*self.ahead(W.STATIONS[to]))
+        self.say(f"puts box {b} down at {to}", "places", box=b, to=to)
+        self.do(f"place {to}")
+        self.say(f"box {b} delivered to {to}", "delivered", box=b, to=to)
+
+    def send(self, b, at):
+        """From a shelf to dispatch."""
+        self.say(f"fetches box {b} from shelf {at}", "fetches", box=b, to=at)
+        self.go(*self.ahead(W.SHELVES[at]))
+        self.say(f"picks up box {b}", "picks", box=b, to=at)
+        self.do(f"pick {at}")
+        if not self.out_free():
+            self.say(f"waits: {OTHER.title()} is at dispatch", "waits", box=b, to=at)
             self.go(*OUT_QUEUE)
-            while not self.out_free():
-                self.say(f"waits: {OTHER.title()} is at dispatch", "waits", box=b, to=at)
-                self.until(self.out_free)
-                self.pause(1 if ME == "ming" else 0)  # both saw it free at once: Zing goes first
-            self.say(f"carries box {b} to dispatch", "carries", box=b, to=at, claim=True)
-            self.go(*self.ahead(W.OUT))
-            self.say(f"puts box {b} on the conveyor", "places", box=b, to=at, claim=True)
-            self.do("place out")
-            self.say(f"box {b} is on its way out", "delivered", box=b, to=at)
-            self.pause(1)
+            self.until(self.out_free)
+        self.say(f"carries box {b} to dispatch", "carries", box=b, to=at, claim=True)
+        self.go(*self.ahead(W.OUT))
+        self.say(f"puts box {b} on the conveyor", "places", box=b, to=at, claim=True)
+        self.do("place out")
+        self.say(f"box {b} is on its way out", "delivered", box=b, to=at)
 
     def pair(self):
         """The operator story: meet, lock, carry the net to dispatch as one robot, part."""
@@ -291,7 +296,7 @@ class Brain:
             self.until(lambda: self.order and self.order["round"] > n, 1e9)
             n = self.order["round"]
             self.done = set()
-            {"unload": self.unload, "orders": self.orders, "mingle": self.pair}[self.order["cmd"]]()
+            {"work": self.work, "mingle": self.pair}[self.order["cmd"]]()
             self.say("drives back to its base", "returns")
             self.go(*BASE[ME])
             self.say("ready for the next job", "home", round=n)
@@ -303,5 +308,28 @@ class Brain:
         self.pause(20)
 
 
+def check():
+    """Without ROS: the other robot takes box a, falls silent at 5 s, takes c meanwhile and is heard again at 60 s."""
+    b, t, took = Brain.__new__(Brain), [0.0], []
+    b.order, b.other, b.done, b.state, b.heard = dict(list=dict.fromkeys("abcd", "out")), {}, set(), {}, -1e9
+    b.now, b.say, b.way, b.ahead, b.source = lambda: t[0], lambda *a, **k: None, lambda *a: 1, lambda s: (0, 0), str
+
+    def until(cond, limit=600):
+        end = t[0] + limit
+        while not cond() and t[0] < end:
+            t[0] += 0.2
+            if not 5 < t[0] < 60:
+                b.hear(String(data=json.dumps(dict(who=OTHER, taken=["a"] if t[0] < 60 else ["a", "c"]))))
+        return cond()
+
+    b.until = until
+    while (box := b.take()) is not None:
+        took.append((box, t[0]))
+        until(lambda: False, 10)  # brings it to its place
+    assert [k for k, _ in took] == ["b", "d"], took
+    assert took[0][1] < 5 and took[1][1] > 60, took
+    print("brain ok")
+
+
 if __name__ == "__main__":
-    Brain().run()
+    check() if "check" in sys.argv else Brain().run()

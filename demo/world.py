@@ -1,10 +1,12 @@
 """The hall of the browser demo with Zing AND Ming in it, each with its own sensors in its own ROS 2 domain. Started by run.sh.
 
-    python3 demo/world.py out.pkl        the whole shift; ROUNDS="1A,2D;7S5,8S1;M" records only these rounds
+    python3 demo/world.py out.pkl        the whole shift; ROUNDS="1A,7S2;8S6,2D;M" records only these rounds
 
-A shift is a row of rounds. In each round both robots do one box each and drive back to their base, so that the page can put the rounds one after
-another without end, and Mingle in between whenever the visitor asks for it. 1A: box 1 goes from the belt to workstation A. 7S5: box 7 waits on
-shelf S5 and goes to dispatch. M: Mingle. The workers fill the shelves during unloading and empty the workstations during the orders.
+A shift is a row of rounds. In each round one robot brings a box from the belt to a workstation (1A: box 1 to workstation A) and the other one a box
+from a shelf to dispatch (7S5: box 7 from shelf S5), so neither has to queue. Which robot does which they settle themselves: the
+one that is nearer to the first box of the round takes it. Then both drive back to their
+base, so that the page can put the rounds one after another without end, and Mingle (M) in between whenever the visitor asks for it. The two jobs of a
+round take about the same time. The workers meanwhile empty the workstation of the round before and fill the shelf for the next one.
 
 Each robot is a nav/sim_node.py Sim (cameras, lidar, wheel odometry) on one shared physics model. What runs outside this file, per robot:
 RTAB-Map, Nav2, ego.py, wake.py, steps.py and brain.py, which decides. This file is the hall, the robots' bodies and their radio.
@@ -38,12 +40,12 @@ RATE = float(
 )  # simulated seconds per real second at most: leaves both navigation stacks time to think
 DOMAIN = {"": 42, "ming_": 43}
 BASE = {"": (1.3, 5.3, 1.4), "ming_": (1.3, 4.0, 1.4)}  # every round starts and ends here; brain.py has the same places
-SPEC = os.environ.get("ROUNDS", "M;1A,2D;3B,4E;5C,6F;7S5,8S1;9S3,10S6;11S4,12S2")
+SPEC = os.environ.get("ROUNDS", "M;1A,7S2;8S6,2D;3B,9S1;10S5,4E;5C,11S2;12S6,6F")
 ROUNDS = [
     [(q[: 1 + q[1:2].isdigit()], q[1 + q[1:2].isdigit() :]) for q in r.split(",")] if r != "M" else "M"
     for r in SPEC.replace(" ", "").split(";")
 ]  # (box number, place)
-KIND = ["mingle" if r == "M" else "orders" if r[0][1] in W.SHELVES else "unload" for r in ROUNDS]
+KIND = ["mingle" if r == "M" else "work" for r in ROUNDS]
 BOXES = [b for r in ROUNDS if r != "M" for b in r]
 STORY = "M" in ROUNDS
 AFTER = os.environ.get("AFTER")  # name of a recording that broke off: this one goes on after the last round it finished
@@ -53,6 +55,16 @@ PITCH = 0.33  # m between boxes on the belt
 FEED = 0.12  # m/s, belt; the first box comes in from outside three times as fast
 AWAY = [-5.0, 12.0]  # where boxes are that nobody sees: not delivered yet, or gone
 O = mujoco.mjtObj.mjOBJ_BODY
+
+
+def chores(n):
+    """What the workers do in round n: fill the shelf for the round after it, empty the workstation of the round before. After the last round comes the first."""
+    work = [r for r in ROUNDS if r != "M"]
+    if ROUNDS[n] == "M" or len(work) < 2:
+        return []
+    i = work.index(ROUNDS[n])
+    put = [(b, "put", at) for b, at in work[(i + 1) % len(work)] if at in W.SHELVES]
+    return put + [(b, "take", at) for b, at in work[i - 1] if at in W.STATIONS]
 
 
 def build():
@@ -253,6 +265,11 @@ class Body(N.Sim):
                 np.arange(self.m.nbody), [self.m.body(n).id for n in ("carriage", "load")]
             )
 
+    def contacts(self):
+        """Only those between this robot and something else: looking at each of the hall's contacts takes time."""
+        own = self.own[self.m.geom_bodyid[self.d.contact.geom]]
+        return [self.d.contact[int(i)] for i in np.flatnonzero(own[:, 0] != own[:, 1])]
+
     def crash(self, c):
         """This robot against anything but wheels on the floor, a box, or its partner while docking."""
         a, b = (self.m.geom_bodyid[g] for g in (c.geom1, c.geom2))
@@ -285,7 +302,7 @@ def smooth(s):
 
 class Crew(N.People):
     """The workers. They carry cartons between racks and pallets, count stock, and do the chores the robots' work leaves: while the robots unload, they
-    put the ordered boxes on their shelves; during the orders they take the delivered boxes from the workstations. They keep to the right. With a robot in
+    put the next ordered box on its shelf and take the last delivered one from its workstation. They keep to the right. With a robot in
     the way they wait 1.5 s, walk back and take another job first; a colleague behind them makes way. The robots are told nothing.
     At the end of a round each stands at its own place again (HOME), with empty hands."""
 
@@ -394,7 +411,7 @@ class Crew(N.People):
         j = None
         if p["chore"]:
             j = self.front[p["chore"][2]]
-        elif self.homing and p["home"] not in taken and not (p["carry"] and p["site"] == p["home"]):
+        elif self.homing and p["home"] not in taken | {but} and not (p["carry"] and p["site"] == p["home"]):
             j = p["home"]
         # from one shelf to another there is no way of its own: by way of another place
         if j is None or (j != p["site"] and (p["site"], j) not in self.ways):
@@ -668,6 +685,7 @@ class Boxes:
         self.belt = [k for k, (_, to) in enumerate(BOXES) if to in W.STATIONS]  # still on the belt, first one first
         self.at = {k: 1.9 + i * PITCH for i, k in enumerate(self.belt)}  # m to go to the front
         self.leaving, self.on = {}, False  # on: the operator has asked for the delivery
+        self.stands = set()  # delivered by the round before the first one, and still on its workstation
 
     def put(self, k, x, y, z, yaw):
         a, v = self.adr[k]
@@ -675,10 +693,14 @@ class Boxes:
         self.d.qvel[v : v + 6] = 0
 
     def worker(self, box, spot):
-        """A worker put this box on its shelf, or took it away."""
+        """A worker put this box on its shelf, or took it away. Workstations only before the shift starts."""
         k = [n for n, _ in BOXES].index(box)
+        self.stands.discard(k)
         if spot is None:
             self.put(k, AWAY[0] - k, AWAY[1], pick.BOX[2] + 0.001, 0)
+        elif spot in W.STATIONS:
+            self.stands.add(k)
+            self.put(k, *W.STATIONS[spot][:2], pick.TOP + pick.BOX[2] + 0.001, 0)
         else:
             x, y, yaw = W.SHELVES[spot]
             self.put(k, x, y, pick.TOP + pick.BOX[2] + 0.001, yaw + self.off[k][1])
@@ -694,7 +716,7 @@ class Boxes:
             for k in self.belt:
                 self.at[k] -= move
         for k in self.belt:
-            if self.at[k] > 0:
+            if self.at[k] > 0 and k not in self.stands:
                 self.put(
                     k,
                     W.BELT[0] - self.at[k],
@@ -731,9 +753,12 @@ class World:
         self.placed = {}
         self.said = {"": {}, "ming_": {}}
         self.takes, self.round, self.rounds, self.calm = {}, None, [], None  # takes: which box each robot is picking up
-        for n, r in enumerate(ROUNDS):  # orders whose shelves nobody fills in this recording: filled from the start
-            if KIND[n] == "orders" and not self.partner(n):
-                [self.boxes.worker(*b) for b in r]
+        work = [
+            r for r in ROUNDS if r != "M"
+        ]  # the hall looks as after the last round: the page starts again from there
+        first, last = work[0] if work else [], work[-1] if work[1:] else []
+        [self.boxes.worker(b, at) for b, at in first if at in W.SHELVES]
+        [self.boxes.worker(b, at) for b, at in last if at in W.STATIONS]
         if AFTER:
             self.go_on(pickle.load(open(os.path.join(HERE, "data", AFTER, "world.pkl"), "rb")))
 
@@ -748,6 +773,8 @@ class World:
         self.d.mocap_pos[:], self.d.mocap_quat[:] = f["mocap"][:, :3], f["mocap"][:, 3:]
         done = {b for q in self.rounds for b in q["boxes"]}
         self.boxes.belt = [k for k in self.boxes.belt if BOXES[k][0] not in done]
+        if done:
+            self.boxes.stands.clear()
         self.boxes.at = {k: W.BELT[0] - self.d.qpos[self.boxes.adr[k][0]] for k in self.boxes.belt}
         if any(q["kind"] == "mingle" for q in self.rounds):
             self.op.stage = "home"
@@ -756,13 +783,6 @@ class World:
         """One line of the story, for the operator's screen and the log."""
         self.log.append(dict(t=round(self.d.time, 2), who=who, text=text, **more))
         print(f"{self.d.time:6.1f} s  {who:8s} {text}", flush=True)
-
-    def partner(self, n):
-        """The unloading round that belongs to an orders round, and the other way round: the first to the first, the second to the second."""
-        other = {"unload": "orders", "orders": "unload"}[KIND[n]]
-        same = [r for r, k in zip(ROUNDS, KIND) if k == other]
-        i = KIND[:n].count(KIND[n])
-        return same[i] if i < len(same) else []
 
     def shift(self):
         """One round after the other. The next one starts when robots, workers and operator are all back in their places."""
@@ -797,11 +817,8 @@ class World:
         kind, boxes = KIND[n], ROUNDS[n]
         self.calm, self.round = None, n
         self.rounds.append(dict(kind=kind, boxes=[] if kind == "mingle" else [b for b, _ in boxes], **{"from": t}))
-        self.boxes.on |= kind == "unload"
-        chores = (
-            [] if kind == "mingle" else [(b, "put" if kind == "unload" else "take", to) for b, to in self.partner(n)]
-        )
-        self.people.round(chores, kind != "mingle")
+        self.boxes.on |= kind == "work"
+        self.people.round(chores(n), kind == "work")
         msg = dict(
             who="operator",
             cmd=kind,
@@ -810,12 +827,15 @@ class World:
             list={} if kind == "mingle" else dict(boxes),
         )
         self.radio.append((t + 0.03, "operator", json.dumps(msg)))
-        text = {
-            "unload": "Empty the delivery at the door",
-            "orders": "New orders for dispatch",
-            "mingle": "MINGLE: 5 kg for dispatch",
-        }[kind]
-        self.tell("Network" if kind == "orders" else "Operator", text, list=msg["list"], round=n + 1)
+        if kind == "mingle":
+            self.tell("Operator", "MINGLE: 5 kg for dispatch", list={}, round=n + 1)
+            return
+        for who, text, places in (
+            ("Operator", "Empty the delivery at the door", W.STATIONS),
+            ("Network", "New orders for dispatch", W.SHELVES),
+        ):
+            if part := {b: to for b, to in boxes if to in places}:
+                self.tell(who, text, list=part, round=n + 1)
 
     def exchange(self):
         """The robots' Wi-Fi: what one sends the other hears 5 to 30 ms later."""
@@ -848,7 +868,9 @@ class World:
                 what, *a = j.split()
                 if what == "pick":
                     self.takes[u] = (
-                        self.boxes.front() if a[0] == "belt" else next(k for k, q in enumerate(BOXES) if q[1] == a[0])
+                        self.boxes.front()
+                        if a[0] == "belt"
+                        else next(k for k, q in enumerate(BOXES) if q in ROUNDS[self.round] and q[1] == a[0])
                     )
                     u.job("pick", W.BELT if a[0] == "belt" else W.SHELVES[a[0]], t)
                 elif what == "place":
@@ -965,9 +987,7 @@ class World:
                     b.scan()
                 if (i + 50 * k) % 100 == 0:
                     b.look()
-                while b.queue and b.queue[0][0] <= t:
-                    _, key, msg = b.queue.popleft()
-                    b.p[key].publish(msg)
+                b.show()
             if i % 250 == 0:
                 self.outline()
             self.boxes.step(

@@ -16,9 +16,9 @@ export function makeWindows(S, base) {
   const DOCK = [['PAIR', 'Pair by radio'], ['MEET', "See each other's tag, arms up"], ['ALIGN', 'Turn to face each other'], ['INSERT', 'Close in'], ['SQUEEZE', 'Squeeze to lock'], ['TUG', 'Tug test'], ['MINGLE', 'Locked: they are Mingle']];
   const NOW = { fetches: 'is being fetched', waits: 'next in line', picks: 'is being picked up', carries: 'on its way', places: 'is being put down' };
   function operator(t, now) {
-    const L = run.info.log, round = now.round, orders = round.kind === 'orders', order = L.find(e => e.list && e.round === run.info.rounds.indexOf(round) + 1), peer = run.info.peer[last(run.info.peer, t)]?.slice(1) ?? ['SOLO', 'SOLO'];
+    const L = run.info.log, round = now.round, peer = run.info.peer[last(run.info.peer, t)]?.slice(1) ?? ['SOLO', 'SOLO'];
     const state = peer.includes('SOLO') && !now.joined ? null : peer[0], table = (head, rows) => `<table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-    let html = `<p class="order">${orders ? 'Order list from the network' : `“${esc(order.text)}”`}</p>`;
+    let html = round.kind === 'mingle' ? '<p class="order">“Mingle: 5 kg for dispatch”</p>' : '';
     if (state) {
       const k = DOCK.findIndex(d => d[0] === state);
       html += `<ul class="steps">${DOCK.map(([, text], i) => `<li class="${k < 0 || i < k || state === 'MINGLE' ? 'done' : i === k ? 'on' : ''}">${text}</li>`).join('')}</ul>`;
@@ -26,11 +26,11 @@ export function makeWindows(S, base) {
       const parted = L.some(e => e.state === 'parted' && e.t <= t && e.t >= round.from);
       html += table(['Load', 'To', 'Robot', 'Now'], [['<b class="chip">5 kg</b>', 'Dispatch', chip('mingle'), parted ? '✓ delivered' : 'waits for Mingle']]);
     } else {
-      const mine = new Set(run.info.rounds.filter(r => r.kind === round.kind).flatMap(r => r.boxes));
-      html += table(['Box', orders ? 'From' : 'To', 'Robot', 'Now'], run.info.boxes.filter(([n]) => mine.has(n)).map(([n, place]) => {
-        const e = L.findLast(e => e.box === n && e.t <= t && e.state), who = e?.who.toLowerCase();
-        return [`<b class="chip">${n}</b>`, place, who ? chip(who) : '', !e ? orders ? 'on the shelf' : 'on the belt' : e.state === 'delivered' ? orders ? '✓ sent out' : '✓ delivered' : NOW[e.state] ?? ''];
-      }));
+      for (const door of [true, false]) {                                // two jobs at the same time: what is being done now, and how far it is
+        const boxes = run.info.boxes.filter(([, place]) => door === place in S.stations), done = n => L.some(e => e.box === n && e.t <= t && e.state === 'delivered'), left = boxes.filter(([n]) => !done(n));
+        const rows = left.slice(0, 1).map(([n, place]) => { const e = L.findLast(e => e.box === n && e.t <= t && e.state), who = e?.who.toLowerCase(); return `<li><b class="chip">${n}</b><span>${door ? 'to workstation' : 'from shelf'} ${place}</span>${who ? chip(who) : ''}<em>${NOW[e?.state] ?? 'is next'}</em></li>`; });
+        html += `<p class="order">${door ? '“Empty the delivery at the door”' : 'Orders from the network'}</p><ul class="jobs">${rows.join('')}<li class="sum">${boxes.length - left.length} of ${boxes.length} ${door ? 'delivered' : 'sent out'}</li></ul>`;
+      }
     }
     set(op, html);
   }
@@ -81,7 +81,7 @@ export function makeWindows(S, base) {
     const line = e => `<li><b class="${e.who.toLowerCase()}">${e.t.toFixed(0).padStart(4)}</b> ${esc(short(e))}</li>`, L = run.info.log, n = last(L, t, e => e.t);
     set(ros, `<div class="whose">${chip(who)} Nodes in ${NAME[who]}'s own ROS domain</div><ul class="nodes ${who}">${nodes.map(([name, on]) => `<li class="${on ? 'on' : ''}">${name}</li>`).join('')}</ul><dl class="facts"><dt>/cmd_vel</dt><dd>${v[0].toFixed(2)} m/s&ensp;${v[1].toFixed(2)} rad/s</dd><dt>Arm controller</dt><dd>${step ? esc(step.replace(' ', ': ')) : 'idle'}</dd></dl><ul class="radio" aria-label="Radio messages">${L.slice(Math.max(0, n - 5), n + 1).map(line).join('') || '<li>nothing yet</li>'}</ul>`);
   }
-  const short = e => { if (!e.raw) return e.dock ? `${e.who.toLowerCase()} state=${e.dock}` : e.list ? `${e.who.toLowerCase()} ${run.info.rounds[e.round - 1]?.kind ?? ''} ${JSON.stringify(e.list).replace(/"/g, '')}` : `${e.who.toLowerCase()}: ${e.text}`; const m = JSON.parse(e.raw); return `${m.who} ${m.state}${m.bid ? ` bid=${m.bid} eta=${m.eta}s` : ''}${m.box ? ` box=${m.box} to=${m.to}` : ''}`; };
+  const short = e => { if (!e.raw) return e.dock ? `${e.who.toLowerCase()} state=${e.dock}` : e.list ? `${e.who.toLowerCase()} ${e.who === 'Network' ? 'orders' : 'unload'} ${JSON.stringify(e.list).replace(/"/g, '')}` : `${e.who.toLowerCase()}: ${e.text}`; const m = JSON.parse(e.raw); return `${m.who} ${m.state}${m.bid ? ` bid=${m.bid} eta=${m.eta}s` : ''}${m.box ? ` box=${m.box} to=${m.to}` : ''}`; };
 
   return {
     use(r) {

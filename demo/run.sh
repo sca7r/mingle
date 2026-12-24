@@ -1,6 +1,6 @@
 #!/bin/bash
 # One recorded run of the browser demo: the hall, both robots' own SLAM and navigation, and what each of them said.
-#   demo/run.sh shift          the whole shift          ROUNDS="1A,2D;7S5,8S1;M" demo/run.sh trial          only these rounds
+#   demo/run.sh shift          the whole shift          ROUNDS="1A,7S2;8S6,2D;M" demo/run.sh trial          only these rounds
 #   AFTER=shift_1 demo/run.sh shift          goes on after the last finished round of the recording shift_1; export.py joins the two
 # Needs the map: demo/data/map/demo.db (zing/nav/check.sh map with WORLD=warehouse HALL=demo). Result: demo/data/<name>/
 cd "$(dirname "$0")/.." || exit 1
@@ -20,12 +20,13 @@ finish() {
 }
 trap finish EXIT
 start "$out/world.txt" python3 demo/world.py "$out/world.pkl"; world=${groups[0]}
+# everything waits for the hall, so it goes first on the processor: a quarter faster
 for robot in zing:42 ming:43; do
   who=${robot%:*}; export ROS_DOMAIN_ID=${robot#*:}
   cp demo/data/map/demo.db "$out/$who.db"
-  start "$out/$who.nav.txt" ros2 launch "$nav/nav.launch.py" mode:=localize sim:=elsewhere db:="$out/$who.db"
-  start "$out/$who.rec.txt" python3 "$nav/record_nav.py" "$out/$who.pkl"
-  start "$out/$who.brain.txt" python3 demo/brain.py "$who"
+  start "$out/$who.nav.txt" nice -n 5 ros2 launch "$nav/nav.launch.py" mode:=localize sim:=elsewhere db:="$out/$who.db"
+  start "$out/$who.rec.txt" nice -n 5 python3 "$nav/record_nav.py" "$out/$who.pkl"
+  start "$out/$who.brain.txt" nice -n 5 python3 demo/brain.py "$who"
 done
 wait "$world"
 missing=$(python3 demo/export.py missing "$name") || { echo "not a finished run: $missing"; exit 1; }

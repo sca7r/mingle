@@ -30,6 +30,7 @@ python3 mingle/sim/mingle.py
 python3 mingle/sim/check_tag.py
 python3 mingle/sim/dock.py 15
 python3 mingle/demo/check_crew.py
+python3 mingle/demo/brain.py zing check
 cd mingle/web && npm test
 E2
 result=$?; [ $result = 0 ] && echo "all passed"; exit $((result != 0))

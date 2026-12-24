@@ -25,19 +25,22 @@
   <button id="info" aria-haspopup="dialog" aria-label="How it works" title="How it works">i</button>
 </header>
 
-<section id="now" aria-label="What the robots do now">
+<section id="now" aria-label="Who to look at">
   <button class="robot" data-who="zing"><b class="badge">Z</b><span class="doing"><strong>Zing</strong><span class="text"></span></span><span class="light"></span></button>
   <button class="robot" data-who="ming"><b class="badge">M</b><span class="doing"><strong>Ming</strong><span class="text"></span></span><span class="light"></span></button>
+  <button class="robot" data-who="hall"><b class="badge"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></b><span class="doing"><span class="text">Whole hall</span></span></button>
 </section>
 
 </div>
 
-<div id="dock">
-  <section class="win" id="w-operator"><div class="bar"><h2>Operator's screen</h2><button aria-label="Minimise operator's screen" title="Minimise">–</button></div><div class="body"></div></section>
-  <section class="win" id="w-slam"><div class="bar"><h2>Visual SLAM</h2><button aria-label="Minimise visual SLAM" title="Minimise">–</button></div><div class="body"></div></section>
-  <section class="win" id="w-path"><div class="bar"><h2>Path planning</h2><button aria-label="Minimise path planning" title="Minimise">–</button></div><div class="body"></div></section>
-  <section class="win" id="w-ros"><div class="bar"><h2>ROS 2 control</h2><button aria-label="Minimise ROS 2 control" title="Minimise">–</button></div><div class="body"></div></section>
-</div>
+<button id="inside" aria-expanded="false" aria-controls="dock">Behind the scenes</button>
+<section id="dock" aria-label="Behind the scenes">
+  <div class="bar"><div id="tabs" class="seg" role="group" aria-label="What to show"></div><button id="fold" aria-label="Minimise" title="Minimise">–</button></div>
+  <section class="win" id="w-operator" data-tab="Jobs"><h2>Operator's screen</h2><div class="body"></div></section>
+  <section class="win" id="w-slam" data-tab="Camera"><h2>How it knows where it is: visual SLAM</h2><div class="body"></div></section>
+  <section class="win" id="w-path" data-tab="Route"><h2>Path planning</h2><div class="body"></div></section>
+  <section class="win" id="w-ros" data-tab="Software"><h2>ROS 2 and radio messages</h2><div class="body"></div></section>
+</section>
 
 <div id="call" hidden>
   <p id="calltext"></p>
@@ -45,33 +48,32 @@
 </div>
 
 <section id="player" aria-label="Playback">
-  <div class="row top">
-    <p id="task" role="status"><strong id="taskname"></strong><span id="tasknote"></span></p>
-    <button id="mingle" aria-pressed="false">Mingle</button>
-    <span class="grow"></span>
-    <div id="views" class="seg" role="group" aria-label="Camera"><button data-view="follow" class="on">Follow</button><button data-view="hall">Hall</button></div>
-    <button id="pace" title="Speed">Auto</button>
-  </div>
-  <div class="row time">
-    <button id="play" aria-label="Play">▶</button>
-    <div id="track"><div class="lane" id="lane-zing"></div><div class="lane" id="lane-ming"></div><i id="head"></i><input id="time" type="range" min="0" max="1" step="0.1" value="0" aria-label="Time in the run"></div>
-    <span id="clock"></span>
-  </div>
+  <button id="play" aria-label="Play">▶</button>
+  <input id="time" type="range" min="0" max="1" step="0.1" value="0" aria-label="Time in the shift">
+  <button id="mingle" aria-pressed="false">Mingle</button>
 </section>
-<nav id="tabs" aria-label="Windows"></nav>
 
 <dialog id="about" aria-labelledby="abouttitle">
   <button id="close" aria-label="Close">✕</button>
   <h2 id="abouttitle">How Zing, Ming and Mingle work</h2>
   <p class="lead">Zing and Ming are two robots that balance on two wheels. Each carries a box of up to 1.5 kg. For loads up to 7 kg they lock arm to arm and drive as one robot on four wheels, called Mingle.</p>
 
-  <h3>What you are watching</h3>
-  <p>The robots' own software, recorded while it drove both of them through a simulated warehouse. Every wheel, arm and box is where the physics simulation (MuJoCo) put it. The windows show what the software reported at that moment. Nobody steers the robots, and nobody tells them where the people are; they have to see them.</p>
+  <h3>Who is steering?</h3>
+  <p>Nobody. The robots work it out themselves:</p>
+  <ul>
+    <li><b>Who takes which box?</b> They ask each other by radio how long each would need. The faster one goes. No meetings.</li>
+    <li><b>Where am I?</b> They work it out from their cameras, laser scanner, sense of balance and wheels. The simulator knows the exact answer, but it isn't telling.</li>
+    <li><b>Which way?</b> Each robot plans its own route and drives around people and the other robot. Nobody warns them about the people.</li>
+    <li><b>Will it hold?</b> They know the moves for balancing, gripping and locking arms, but physics decides how it ends. They can fall over or drop a box, and then we record again.</li>
+    <li><b>And as Mingle?</b> Zing plans the route for both and Ming follows. No complaints so far.</li>
+  </ul>
+  <p>Only the people, the belt and the list of boxes follow a script. So here it's the humans who do as they are told.</p>
+  <p>You are watching a recording from a simulated warehouse (MuJoCo). Every wheel, arm and box is where the physics put it.</p>
 
   <h3>What they do</h3>
   <dl>
-    <dt>Unload the door</dt><dd>Boxes arrive on a belt. The operator's list says which box goes to which workstation. The robots divide the boxes themselves: each sends the other its driving time to the belt, and the one with the shorter time takes the next box. With a box they drive through the north aisle and come back through the middle one, so they don't meet head-on.</dd>
-    <dt>Orders for dispatch</dt><dd>The list of ordered boxes comes over the network. Each box stands on one of six shelves around the hall. A robot fetches it and puts it on the conveyor to dispatch. Workers refill the shelves.</dd>
+    <dt>Unload the door</dt><dd>Boxes arrive on a belt. The operator's list says which box goes to which workstation. One robot brings them there while the other one works on the orders. With a box they drive through the north aisle and come back through the middle one, so they don't meet head-on.</dd>
+    <dt>Orders for dispatch</dt><dd>The list of ordered boxes comes over the network. Each box stands on a shelf somewhere in the hall. The other robot fetches it and puts it on the conveyor to dispatch. Workers refill the shelves.</dd>
     <dt>Mingle</dt><dd>When you press Mingle, the robots finish the boxes they are working on, then the two meet, line up by the tags on their fronts, lock, and pull to test the lock. The operator lays a net with 5 kg on the arms. Mingle drives it over the ramp to dispatch, the operator takes it off, and the robots separate and go back to their boxes.</dd>
   </dl>
 
@@ -98,9 +100,13 @@
   </table>
 
   <h3>Using this page</h3>
-  <p>The robots work without end; press <kbd>Mingle</kbd> whenever you want to see them join. Drag to look around, pinch or scroll to zoom. <kbd>Follow</kbd> makes the camera follow the robots again; click a robot's name to stay with that one. The timeline shows the current job; click it to jump. <kbd>Auto</kbd> plays driving 4 times and handling 2 times as fast.</p>
-  <p>The dot beside a robot has the colour of the lights on its legs. Green: safe to approach. Red: keep clear. With the sound on, one short beep means the box is off the belt, one long beep means the robots are locked.</p>
-  <p>The buttons Operator, SLAM, Path and ROS 2 open what the software shows. On a computer you can drag these windows; the – puts a window back. Space starts and pauses, the arrow keys jump 5 seconds.</p>
+  <ul>
+    <li><b>Look:</b> click Zing, Ming or Whole hall. Drag to see the robot from another side, scroll or pinch to zoom; the camera stays with the robot.</li>
+    <li><b>Walk:</b> <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or the arrow keys, on a computer. Click a robot to go back to it.</li>
+    <li><b>Mingle:</b> press it whenever you want to see them join. They finish their boxes first.</li>
+    <li><b>Behind the scenes:</b> the jobs, what the camera recognises, the planned route and the messages of the software.</li>
+  </ul>
+  <p>Driving plays 4 times and handling 2 times as fast as in reality. The dot beside a robot has the colour of the lights on its legs. Green: safe to approach. Red: keep clear. With the sound on, one short beep means the box is off the belt, one long beep means the robots are locked.</p>
 </dialog>
 
 <script>
