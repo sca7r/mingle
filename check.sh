@@ -22,6 +22,7 @@ python3 zing/nav/ego.py check
 python3 zing/nav/wake.py check
 python3 zing/nav/steps.py check
 python3 zing/nav/check_dock.py
+python3 zing/nav/check_people.py
 python3 mingle/lock/protocol.py
 python3 mingle/lock/fuse.py
 python3 mingle/lock/link.py
