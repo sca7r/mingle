@@ -6,6 +6,11 @@ Mingle is what you get when [Zing](https://github.com/sca7r/Zing) and [Ming](htt
 
 <img src="out/demo.jpg" alt="Zing and Ming locked together, carrying a box over a ramp in the warehouse" width="720">
 
+<p align="center">
+  <img src="out/mingle.webp" alt="Mingle with a big box on top, standing on four wheels" width="49%">
+  <img src="out/mingle_turning.webp" alt="Mingle in a turn, wheels at an angle" width="49%">
+</p>
+
 So a warehouse needs only small robots. They unload light boxes separately, and pair up when something heavy comes.
 
 The robots are designed and simulated. They have not been built yet.
